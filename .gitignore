@@ -1,0 +1,11 @@
+node_modules
+dist
+out
+release
+*.local
+.DS_Store
+Thumbs.db
+*.log
+.vite
+.tsbuildinfo
+apps/desktop/resources/phone

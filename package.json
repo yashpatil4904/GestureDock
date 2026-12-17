@@ -1,0 +1,19 @@
+{
+  "name": "gesturedock",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Your phone becomes a wireless physical interface for any computer",
+  "scripts": {
+    "dev": "pnpm --filter @gesturedock/protocol build && concurrently -n protocol,phone,desktop -c blue,magenta,green \"pnpm --filter @gesturedock/protocol dev\" \"pnpm --filter @gesturedock/phone dev\" \"pnpm --filter @gesturedock/desktop dev\"",
+    "build": "pnpm --filter @gesturedock/protocol build && pnpm --filter @gesturedock/phone build && pnpm --filter @gesturedock/desktop build",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@11.23.0"
+}
