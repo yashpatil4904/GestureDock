@@ -1,11 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PadButtons, PhoneControlMode } from "@gesturedock/protocol";
+import {
+  BLENDER_NAV_PROFILE_ID,
+  type PadButtons,
+  type PhoneControlMode,
+} from "@gesturedock/protocol";
 import { PhoneBridge, readQueryParams, type BridgeState } from "./bridge";
+import { BlenderMode } from "./controller/BlenderMode";
 import { GamepadMode } from "./controller/GamepadMode";
 import { GyroMode } from "./controller/GyroMode";
 import { emptyButtons } from "./controller/types";
 import { WheelMode } from "./controller/WheelMode";
-import { isNativeApp, prepareNativeShell, setKeepAwake } from "./native";
+import { isNativeApp, prepareNativeShell } from "./native";
+import {
+  deviceOrientationToQuat,
+  matchQuatHemisphere,
+  objectOrientQuat,
+  quatToEulerDeg,
+  shortestAngle,
+  unwrapRelative,
+  type Quat,
+} from "./orientMath";
+import { setSessionKeepAlive } from "./sessionKeepAlive";
 import {
   isSensorSecureContext,
   requestOrientationPermission,
@@ -14,6 +29,7 @@ import {
 
 const PAD_HZ = 50;
 const MIN_INTERVAL_MS = 1000 / PAD_HZ;
+const IDENTITY_QUAT: Quat = { w: 1, x: 0, y: 0, z: 0 };
 
 export function App() {
   const initial = useMemo(() => readQueryParams(), []);
@@ -22,8 +38,9 @@ export function App() {
   const [bridgeState, setBridgeState] = useState<BridgeState>("idle");
   const [detail, setDetail] = useState("");
   const [sensorsOn, setSensorsOn] = useState(false);
+  const [calibrated, setCalibrated] = useState(false);
   const [angles, setAngles] = useState({ alpha: 0, beta: 0, gamma: 0 });
-  const [mode, setMode] = useState<PhoneControlMode>("gamepad");
+  const [mode, setMode] = useState<PhoneControlMode>("blender");
   const [showSettings, setShowSettings] = useState(false);
   const [left, setLeft] = useState({ x: 0, y: 0 });
   const [right, setRight] = useState({ x: 0, y: 0 });
@@ -36,6 +53,11 @@ export function App() {
   const latestAngles = useRef(angles);
   const lastSentAt = useRef(0);
   const zeroRef = useRef<{ alpha: number; beta: number; gamma: number } | null>(null);
+  const zeroQuatRef = useRef<Quat | null>(null);
+  const prevQuatRef = useRef<Quat | null>(null);
+  const prevRelRef = useRef<{ alpha: number; beta: number; gamma: number } | null>(null);
+  const calibrateSeqRef = useRef(0);
+  const wantSessionRef = useRef(false);
   const stateRef = useRef({
     mode,
     left,
@@ -44,9 +66,19 @@ export function App() {
     leftTrigger,
     rightTrigger,
     buttons,
+    calibrated,
   });
 
-  stateRef.current = { mode, left, right, wheel, leftTrigger, rightTrigger, buttons };
+  stateRef.current = {
+    mode,
+    left,
+    right,
+    wheel,
+    leftTrigger,
+    rightTrigger,
+    buttons,
+    calibrated,
+  };
   const linked = bridgeState === "linked";
 
   useEffect(() => {
@@ -57,16 +89,22 @@ export function App() {
         setBridgeState(state);
         if (message) setDetail(message);
         if (state === "linked") {
-          setDetail("");
+          wantSessionRef.current = true;
+          bridge.setAutoReconnect(true);
+          setDetail("Connected — screen can sleep; stays live until Disconnect");
           setShowSettings(false);
+          bridge.send({ type: "profile_select", profileId: BLENDER_NAV_PROFILE_ID });
           void (async () => {
+            await setSessionKeepAlive(true);
             const permission = await requestOrientationPermission();
             if (permission === "granted" || permission === "prompt") {
-              zeroRef.current = null;
               setSensorsOn(true);
-              await setKeepAwake(true);
             }
           })();
+        } else if (state === "idle" || state === "error") {
+          // Do NOT clear keep-alive here — sleep often drops the socket briefly.
+          // Keep-alive ends only on explicit Disconnect.
+          if (message) setDetail(message);
         }
       },
       onMessage: () => undefined,
@@ -79,8 +117,10 @@ export function App() {
 
     return () => {
       document.documentElement.classList.remove("landscape-app");
+      wantSessionRef.current = false;
+      bridge.setAutoReconnect(false);
       bridge.disconnect();
-      void setKeepAwake(false);
+      void setSessionKeepAlive(false);
     };
   }, [initial.code, initial.ws]);
 
@@ -89,9 +129,20 @@ export function App() {
     return subscribeOrientation((sample) => {
       latestAngles.current = sample;
       setAngles(sample);
-      if (!zeroRef.current) zeroRef.current = { ...sample };
     });
   }, [sensorsOn]);
+
+  // Warn before closing/leaving the tab while connected (browser only)
+  useEffect(() => {
+    if (!wantSessionRef.current && !linked) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!wantSessionRef.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [linked]);
 
   useEffect(() => {
     if (!linked) return;
@@ -102,6 +153,68 @@ export function App() {
       lastSentAt.current = now;
 
       const s = stateRef.current;
+      const zero = zeroRef.current;
+      const sample = latestAngles.current;
+      const rawRel = zero
+        ? {
+            alpha: shortestAngle(sample.alpha - zero.alpha),
+            beta: sample.beta - zero.beta,
+            gamma: sample.gamma - zero.gamma,
+          }
+        : { alpha: 0, beta: 0, gamma: 0 };
+      // Keep axes as before (X←β Y←γ Z←α); unwrap only to reduce ±360 snaps
+      const rel = zero ? unwrapRelative(rawRel, prevRelRef.current) : rawRel;
+      if (zero) prevRelRef.current = rel;
+
+      if (s.mode === "blender") {
+        bridgeRef.current?.send({
+          type: "pad_state",
+          t: Date.now(),
+          mode: "blender",
+          leftX: 0,
+          leftY: 0,
+          rightX: 0,
+          rightY: 0,
+          leftTrigger: 0,
+          rightTrigger: 0,
+          buttons: emptyButtons(),
+        });
+        // Continuous device quat → remapped object axes (tip→X tilt→Y twist→Z)
+        const zeroQ = zeroQuatRef.current;
+        let q: Quat = IDENTITY_QUAT;
+        if (zeroQ) {
+          q = matchQuatHemisphere(
+            objectOrientQuat(sample.alpha, sample.beta, sample.gamma, zeroQ),
+            prevQuatRef.current,
+          );
+          prevQuatRef.current = q;
+        }
+        const e = quatToEulerDeg(q);
+        bridgeRef.current?.send({
+          type: "object_orient",
+          t: Date.now(),
+          x: e.x,
+          y: e.y,
+          z: e.z,
+          qw: q.w,
+          qx: q.x,
+          qy: q.y,
+          qz: q.z,
+          calibrateSeq: calibrateSeqRef.current,
+          active: Boolean(zeroQ),
+        });
+        if (zero) {
+          bridgeRef.current?.send({
+            type: "motion",
+            t: Date.now(),
+            alpha: rel.alpha,
+            beta: rel.beta,
+            gamma: rel.gamma,
+          });
+        }
+        return;
+      }
+
       let leftX = s.left.x;
       let leftY = s.left.y;
       let rightX = s.right.x;
@@ -109,14 +222,13 @@ export function App() {
       const wheelVal = s.wheel;
 
       if (s.mode === "gyro" || s.mode === "gamepad") {
-        const zero = zeroRef.current ?? latestAngles.current;
-        const relG = clamp(latestAngles.current.gamma - zero.gamma, -45, 45) / 45;
-        const relB = clamp(latestAngles.current.beta - zero.beta, -35, 35) / 35;
+        const relG = clamp(rel.gamma, -45, 45) / 45;
+        const relB = clamp(rel.beta, -35, 35) / 35;
         if (s.mode === "gyro") {
           leftX = relG;
           rightX = relG * 0.85;
           rightY = -relB;
-        } else if (Math.hypot(rightX, rightY) < 0.15 && sensorsOn) {
+        } else if (Math.hypot(rightX, rightY) < 0.15 && sensorsOn && zero) {
           rightX = relG * 0.7;
           rightY = -relB * 0.7;
         }
@@ -157,9 +269,8 @@ export function App() {
       setDetail("Sensor permission blocked");
       return;
     }
-    zeroRef.current = null;
     setSensorsOn(true);
-    await setKeepAwake(true);
+    if (linked) await setSessionKeepAlive(true);
   }
 
   function connect() {
@@ -167,28 +278,80 @@ export function App() {
       setDetail("Enter pairing code");
       return;
     }
+    wantSessionRef.current = true;
+    bridgeRef.current?.setAutoReconnect(true);
     bridgeRef.current?.connect(wsHost, code);
   }
 
   function calibrate() {
-    zeroRef.current = { ...latestAngles.current };
+    const sample = latestAngles.current;
+    zeroRef.current = { ...sample };
+    zeroQuatRef.current = deviceOrientationToQuat(sample.alpha, sample.beta, sample.gamma);
+    prevQuatRef.current = IDENTITY_QUAT;
+    prevRelRef.current = { alpha: 0, beta: 0, gamma: 0 };
+    calibrateSeqRef.current += 1;
+    setCalibrated(true);
+    bridgeRef.current?.send({
+      type: "calibrate",
+      ...sample,
+    });
+    bridgeRef.current?.send({
+      type: "object_orient",
+      t: Date.now(),
+      x: 0,
+      y: 0,
+      z: 0,
+      qw: 1,
+      qx: 0,
+      qy: 0,
+      qz: 0,
+      calibrateSeq: calibrateSeqRef.current,
+      active: true,
+    });
+    setDetail("Calibrated — this pose is (0,0,0); Blender locks object base here");
+  }
+
+  function selectMode(next: PhoneControlMode) {
+    setMode(next);
+    if (next === "blender") {
+      bridgeRef.current?.send({ type: "profile_select", profileId: BLENDER_NAV_PROFILE_ID });
+    }
   }
 
   function setButton(key: keyof PadButtons, down: boolean) {
     setButtons((prev) => ({ ...prev, [key]: down }));
   }
 
-  const zero = zeroRef.current ?? angles;
-  const steer = clamp(angles.gamma - zero.gamma, -45, 45) / 45;
-  const lookY = clamp(angles.beta - zero.beta, -35, 35) / 35;
+  const zero = zeroRef.current;
+  const zeroQ = zeroQuatRef.current;
+  const relative =
+    zeroQ != null
+      ? (() => {
+          const e = quatToEulerDeg(
+            objectOrientQuat(angles.alpha, angles.beta, angles.gamma, zeroQ),
+          );
+          // BlenderMode labels: tip=X→beta slot, tilt=Y→gamma, twist=Z→alpha
+          return { alpha: e.z, beta: e.x, gamma: e.y };
+        })()
+      : zero
+        ? unwrapRelative(
+            {
+              alpha: shortestAngle(angles.alpha - zero.alpha),
+              beta: angles.beta - zero.beta,
+              gamma: angles.gamma - zero.gamma,
+            },
+            prevRelRef.current,
+          )
+        : { alpha: 0, beta: 0, gamma: 0 };
+  const steer = clamp(relative.gamma, -45, 45) / 45;
+  const lookY = clamp(relative.beta, -35, 35) / 35;
 
-  // Full-screen pair gate until linked
   if (!linked) {
     return (
       <div className="pair-screen">
         <div className="pair-card">
           <div className="brand-mini">GestureDock</div>
-          <h1>Connect controller</h1>
+          <h1>Connect for Blender</h1>
           {!isSensorSecureContext() ? (
             <p className="warn">Open via desktop HTTPS QR for iOS sensors.</p>
           ) : null}
@@ -214,13 +377,14 @@ export function App() {
               {bridgeState === "connecting" ? "Connecting…" : "Connect"}
             </button>
             <button type="button" className="secondary" onClick={enableSensors}>
-              Enable gyro
+              Enable sensors
             </button>
           </div>
           {detail ? <p className="hint">{detail}</p> : null}
           <p className="hint">
-            Then rotate to landscape. Arm OS control on the PC.
-            {isNativeApp() ? " Native WS port 47832." : null}
+            After connect: Calibrate → Blender GestureDock → Start. Stays live until
+            Disconnect (Android: allow notification for background).
+            {isNativeApp() ? " Native WS :47832." : null}
           </p>
         </div>
       </div>
@@ -233,6 +397,7 @@ export function App() {
         <div className="mode-tabs">
           {(
             [
+              ["blender", "Blender"],
               ["gamepad", "Gamepad"],
               ["wheel", "Wheel"],
               ["gyro", "Gyro"],
@@ -242,7 +407,7 @@ export function App() {
               key={id}
               type="button"
               className={mode === id ? "active" : ""}
-              onClick={() => setMode(id)}
+              onClick={() => selectMode(id)}
             >
               {label}
             </button>
@@ -255,6 +420,15 @@ export function App() {
       </div>
 
       <div className="controller-fill">
+        {mode === "blender" ? (
+          <BlenderMode
+            calibrated={calibrated}
+            relative={relative}
+            onCalibrate={calibrate}
+            onEnableGyro={enableSensors}
+            sensorsOn={sensorsOn}
+          />
+        ) : null}
         {mode === "gamepad" ? (
           <GamepadMode
             left={left}
@@ -301,15 +475,18 @@ export function App() {
             <p className="hint">{detail || "Connected to desktop"}</p>
             <div className="pair-actions">
               <button type="button" className="secondary" onClick={enableSensors}>
-                Enable gyro
+                Enable sensors
               </button>
               <button type="button" className="secondary" onClick={calibrate}>
-                Zero gyro
+                Calibrate
               </button>
               <button
                 type="button"
                 className="secondary"
                 onClick={() => {
+                  wantSessionRef.current = false;
+                  bridgeRef.current?.setAutoReconnect(false);
+                  void setSessionKeepAlive(false);
                   bridgeRef.current?.disconnect();
                   setShowSettings(false);
                 }}
@@ -317,7 +494,7 @@ export function App() {
                 Disconnect
               </button>
               <button type="button" className="primary" onClick={() => setShowSettings(false)}>
-                Back to controller
+                Back
               </button>
             </div>
           </div>

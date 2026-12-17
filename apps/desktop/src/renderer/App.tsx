@@ -28,7 +28,7 @@ export function App() {
     };
   }, []);
 
-  const profileId = snapshot?.profileId ?? "ctrl-game-steer";
+  const profileId = snapshot?.profileId ?? "ctrl-blender-nav";
   const active = snapshot?.profiles.find((p) => p.id === profileId);
   const isController = active?.category === "controller";
   const { mapped, raw } = useMotionMapped(profileId);
@@ -101,18 +101,21 @@ export function App() {
             {isController ? (
               <div className="controller-stage">
                 <p>
-                  {controller?.armed
-                    ? "Armed — tilt your phone to drive the focused Windows app."
-                    : "Select Arm OS control to send motion outside GestureDock."}
+                  {profileId === "ctrl-blender-nav"
+                    ? "Phone orientation is live on http://127.0.0.1:47832/orient — start the GestureDock Blender addon to drive the active object."
+                    : controller?.armed
+                      ? "Armed — phone drives the focused Windows app."
+                      : "Arm OS control to send motion outside GestureDock."}
                 </p>
                 <ul>
                   <li>
-                    <strong>Game Steer</strong> — left stick / arrow keys for racing &amp; tilt games
+                    <strong>Blender Object</strong> — phone axes map 1:1 to object Euler XYZ after
+                    Calibrate
                   </li>
                   <li>
-                    <strong>3D Orbit / Blender View</strong> — right stick / mouse look for orbit
+                    Install addon from <code>addons/gesturedock_blender</code> · select object · Start
                   </li>
-                  <li>Focus Blender or your game, then arm. Ctrl+Shift+G toggles arm.</li>
+                  <li>Calibrate on phone = (0,0,0) relative zero · gamepad modes still available</li>
                 </ul>
               </div>
             ) : profileId === "demo-timeline" ? (
@@ -134,11 +137,13 @@ export function App() {
             <div>
               <span>{isController ? "pad L / R" : "mapped"}</span>
               <strong>
-                {isController && controller
-                  ? `L ${controller.axes.leftX.toFixed(2)},${controller.axes.leftY.toFixed(2)} · R ${controller.axes.rightX.toFixed(2)},${controller.axes.rightY.toFixed(2)}`
-                  : profileId === "demo-timeline"
-                    ? `rate ${timelineRate.toFixed(2)} · fine ${timelineFine.toFixed(2)}`
-                    : `x ${rotation.x.toFixed(2)} · y ${rotation.y.toFixed(2)} · z ${rotation.z.toFixed(2)}`}
+                {profileId === "ctrl-blender-nav"
+                  ? `obj X ${(mapped["object.orient.x"] ?? 0).toFixed(1)}° · Y ${(mapped["object.orient.y"] ?? 0).toFixed(1)}° · Z ${(mapped["object.orient.z"] ?? 0).toFixed(1)}°`
+                  : isController && controller
+                    ? `L ${controller.axes.leftX.toFixed(2)},${controller.axes.leftY.toFixed(2)} · R ${controller.axes.rightX.toFixed(2)},${controller.axes.rightY.toFixed(2)}`
+                    : profileId === "demo-timeline"
+                      ? `rate ${timelineRate.toFixed(2)} · fine ${timelineFine.toFixed(2)}`
+                      : `x ${rotation.x.toFixed(2)} · y ${rotation.y.toFixed(2)} · z ${rotation.z.toFixed(2)}`}
               </strong>
             </div>
           </div>

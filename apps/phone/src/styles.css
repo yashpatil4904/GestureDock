@@ -589,18 +589,136 @@ input {
   display: none;
 }
 
-@media (orientation: portrait) {
-  .fullscreen-controller::after {
-    content: "Rotate phone to landscape";
-    position: absolute;
-    inset: 0;
-    z-index: 30;
-    display: grid;
-    place-items: center;
-    background: rgba(5, 11, 20, 0.92);
-    font-size: 1.1rem;
-    font-weight: 700;
-    color: var(--accent);
-    letter-spacing: 0.04em;
-  }
+/* —— Blender Nav —— */
+.mode-blender {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1.4fr 0.8fr;
+  gap: 0;
+  padding: 7vh 2vw 3vh;
 }
+
+.blender-stage {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 12px;
+  padding: 0 2vw;
+  min-height: 0;
+}
+
+.blender-gizmo {
+  position: relative;
+  border-radius: 24px;
+  border: 1px solid var(--stroke);
+  background: rgba(0, 0, 0, 0.35);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.gizmo-ring {
+  width: min(46vh, 42vw);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px dashed rgba(120, 180, 255, 0.35);
+}
+
+.gizmo-phone {
+  position: absolute;
+  width: min(22vh, 18vw);
+  height: min(34vh, 28vw);
+  border-radius: 14px;
+  background: linear-gradient(160deg, #2a4a66, #101c2c);
+  border: 2px solid rgba(160, 210, 255, 0.45);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  transition: transform 80ms linear;
+}
+
+.gizmo-dot {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 16px rgba(62, 203, 255, 0.85);
+}
+
+.blender-copy {
+  padding: 4px 8px 0;
+}
+
+.blender-copy h1 {
+  margin: 0 0 6px;
+  font-size: 1.35rem;
+}
+
+.blender-copy p,
+.blender-copy li {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
+.blender-copy ul {
+  margin: 8px 0;
+  padding-left: 1.1rem;
+}
+
+.blender-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+
+.blender-readout {
+  display: grid;
+  gap: 8px;
+}
+
+.blender-readout > div {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--stroke);
+  font-variant-numeric: tabular-nums;
+}
+
+.blender-readout span {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.primary.big {
+  appearance: none;
+  border: 0;
+  border-radius: 16px;
+  padding: 18px 16px;
+  font-size: 1.05rem;
+  font-weight: 800;
+  background: linear-gradient(180deg, #6af0df, var(--accent-2));
+  color: #041512;
+}
+
+.calib-pill {
+  text-align: center;
+  padding: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--stroke);
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.calib-pill.ok {
+  color: #041512;
+  background: #6ee7a8;
+  border-color: transparent;
+}
+

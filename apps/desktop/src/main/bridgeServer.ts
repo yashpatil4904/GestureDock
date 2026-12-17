@@ -16,7 +16,9 @@ import {
   decodeMessage,
   encodeMessage,
   generatePairingCode,
+  type ClientRole,
   type MotionMessage,
+  type ObjectOrientMessage,
   type ProtocolMessage,
 } from "@gesturedock/protocol";
 import type { TlsMaterial } from "./certs";
@@ -30,9 +32,23 @@ export interface BridgeSnapshot {
   clientCount: number;
 }
 
+export interface OrientPayload {
+  active: boolean;
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  qw: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  calibrateSeq: number;
+}
+
 export interface BridgeServerHandlers {
   onMotion: (motion: MotionMessage) => void;
   onPadState?: (pad: import("@gesturedock/protocol").PadStateMessage) => void;
+  onObjectOrient?: (orient: ObjectOrientMessage) => void;
   onSnapshot: (snapshot: BridgeSnapshot) => void;
   onLog?: (line: string) => void;
 }
@@ -40,6 +56,7 @@ export interface BridgeServerHandlers {
 interface ClientState {
   deviceId: string;
   paired: boolean;
+  role: ClientRole;
 }
 
 const PHONE_VITE_PORT = 5174;
@@ -50,12 +67,24 @@ export class BridgeServer {
   private wssSecure: WebSocketServer | null = null;
   private wssClear: WebSocketServer | null = null;
   private code = generatePairingCode();
-  private profileId = PROFILES[0]?.id ?? "ctrl-game-steer";
+  private profileId = PROFILES[0]?.id ?? "ctrl-blender-nav";
   private clients = new Map<WebSocket, ClientState>();
   private port = DEFAULT_BRIDGE_PORT;
   private cleartextPort = CLEARTEXT_BRIDGE_PORT;
   private handlers: BridgeServerHandlers;
   private tls: TlsMaterial;
+  private latestOrient: OrientPayload = {
+    active: false,
+    t: 0,
+    x: 0,
+    y: 0,
+    z: 0,
+    qw: 1,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    calibrateSeq: 0,
+  };
 
   constructor(handlers: BridgeServerHandlers, tls: TlsMaterial) {
     this.handlers = handlers;
@@ -63,7 +92,9 @@ export class BridgeServer {
   }
 
   get snapshot(): BridgeSnapshot {
-    const paired = [...this.clients.values()].filter((c) => c.paired).length;
+    const paired = [...this.clients.values()].filter(
+      (c) => c.paired && c.role === "controller",
+    ).length;
     return {
       port: this.port,
       cleartextPort: this.cleartextPort,
@@ -74,6 +105,14 @@ export class BridgeServer {
     };
   }
 
+  getOrient(): OrientPayload {
+    return { ...this.latestOrient };
+  }
+
+  setOrient(orient: OrientPayload): void {
+    this.latestOrient = { ...orient };
+  }
+
   async start(port = DEFAULT_BRIDGE_PORT): Promise<BridgeSnapshot> {
     if (this.httpsServer) return this.snapshot;
 
@@ -81,22 +120,16 @@ export class BridgeServer {
     this.cleartextPort = CLEARTEXT_BRIDGE_PORT;
 
     this.httpsServer = createHttpsServer({ key: this.tls.key, cert: this.tls.cert }, (req, res) => {
-      if (req.url?.startsWith("/health")) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, https: true, ...this.snapshot }));
-        return;
-      }
+      if (this.serveApi(req, res, true)) return;
       proxyToPhoneUi(req, res, this.handlers.onLog);
     });
 
     this.cleartextServer = createHttpServer((req, res) => {
-      if (req.url?.startsWith("/health")) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, https: false, ...this.snapshot }));
-        return;
-      }
+      if (this.serveApi(req, res, false)) return;
       res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
-      res.end("GestureDock cleartext bridge for native apps. Connect WebSocket to /bridge");
+      res.end(
+        "GestureDock bridge. Blender addon: GET http://127.0.0.1:47832/orient\nWebSocket: /bridge",
+      );
     });
 
     this.wssSecure = new WebSocketServer({ server: this.httpsServer, path: BRIDGE_WS_PATH });
@@ -121,16 +154,36 @@ export class BridgeServer {
     return this.snapshot;
   }
 
+  private serveApi(req: IncomingMessage, res: ServerResponse, https: boolean): boolean {
+    const url = req.url ?? "/";
+    if (url.startsWith("/health")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, https, ...this.snapshot }));
+      return true;
+    }
+    if (url.startsWith("/orient")) {
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "access-control-allow-origin": "*",
+        "cache-control": "no-store",
+      });
+      res.end(JSON.stringify(this.latestOrient));
+      return true;
+    }
+    return false;
+  }
+
   private bindSocketServer(wss: WebSocketServer): void {
-    wss.on("connection", (socket) => {
-      this.clients.set(socket, { deviceId: "", paired: false });
-      this.handlers.onLog?.("Phone socket connected — waiting for hello");
+    wss.on("connection", (socket, req) => {
+      const remote = req.socket.remoteAddress ?? "";
+      this.clients.set(socket, { deviceId: "", paired: false, role: "controller" });
+      this.handlers.onLog?.(`Socket connected from ${remote || "unknown"}`);
 
       socket.on("message", (data) => {
         const raw = typeof data === "string" ? data : data.toString("utf8");
         const message = decodeMessage(raw);
         if (!message) return;
-        this.handleMessage(socket, message);
+        this.handleMessage(socket, message, remote);
       });
 
       socket.on("close", () => {
@@ -200,7 +253,7 @@ export class BridgeServer {
     return this.snapshot;
   }
 
-  private handleMessage(socket: WebSocket, message: ProtocolMessage): void {
+  private handleMessage(socket: WebSocket, message: ProtocolMessage, remote: string): void {
     const state = this.clients.get(socket);
     if (!state) return;
 
@@ -215,7 +268,13 @@ export class BridgeServer {
         return;
       }
 
-      if (message.code.trim().toUpperCase() !== this.code) {
+      const role: ClientRole = message.role === "host" ? "host" : "controller";
+      const localHost =
+        role === "host" &&
+        (remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1");
+      const codeOk = message.code.trim().toUpperCase() === this.code;
+
+      if (role === "controller" && !codeOk) {
         this.send(socket, {
           type: "hello_ack",
           ok: false,
@@ -226,7 +285,18 @@ export class BridgeServer {
         return;
       }
 
+      if (role === "host" && !localHost && !codeOk) {
+        this.send(socket, {
+          type: "hello_ack",
+          ok: false,
+          reason: "Host clients must be localhost or use the pairing code",
+        });
+        socket.close();
+        return;
+      }
+
       state.paired = true;
+      state.role = role;
       state.deviceId = message.deviceId;
       this.send(socket, {
         type: "hello_ack",
@@ -234,7 +304,11 @@ export class BridgeServer {
         profileId: this.profileId,
         profiles: PROFILES.map(({ id, name, category }) => ({ id, name, category })),
       });
-      this.handlers.onLog?.(`Paired device ${message.deviceId.slice(0, 8)}…`);
+      this.handlers.onLog?.(
+        role === "host"
+          ? `Host linked (${message.deviceId})`
+          : `Paired phone ${message.deviceId.slice(0, 8)}…`,
+      );
       this.emitSnapshot();
       this.broadcastStatus();
       return;
@@ -254,13 +328,43 @@ export class BridgeServer {
       return;
     }
 
+    if (message.type === "object_orient") {
+      this.latestOrient = {
+        active: message.active,
+        t: message.t,
+        x: message.x,
+        y: message.y,
+        z: message.z,
+        qw: message.qw,
+        qx: message.qx,
+        qy: message.qy,
+        qz: message.qz,
+        calibrateSeq: message.calibrateSeq,
+      };
+      this.handlers.onObjectOrient?.(message);
+      return;
+    }
+
     if (message.type === "pad_state") {
       this.handlers.onPadState?.(message);
       return;
     }
 
     if (message.type === "calibrate") {
-      this.handlers.onLog?.("Phone calibrated");
+      this.latestOrient = {
+        ...this.latestOrient,
+        calibrateSeq: this.latestOrient.calibrateSeq + 1,
+        x: 0,
+        y: 0,
+        z: 0,
+        qw: 1,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        active: true,
+        t: Date.now(),
+      };
+      this.handlers.onLog?.("Phone calibrated — object orient zeroed");
       return;
     }
 

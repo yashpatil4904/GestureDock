@@ -102,6 +102,11 @@ async function startBridge(): Promise<void> {
     {
       onMotion: pushMotion,
       onPadState: pushPadState,
+      onObjectOrient: (orient) => {
+        if (orient.active) {
+          mainWindow?.webContents.send("gesturedock:orient", orient);
+        }
+      },
       onSnapshot: pushSnapshot,
       onLog: pushLog,
     },
@@ -119,7 +124,7 @@ function registerIpc(): void {
       port: DEFAULT_BRIDGE_PORT,
       cleartextPort: CLEARTEXT_BRIDGE_PORT,
       code: "----",
-      profileId: PROFILES[0]?.id ?? "ctrl-game-steer",
+      profileId: PROFILES[0]?.id ?? "ctrl-blender-nav",
       linked: false,
       clientCount: 0,
     };

@@ -84,6 +84,9 @@ importers:
 
   apps/phone:
     dependencies:
+      '@anuradev/capacitor-background-mode':
+        specifier: ^8.2.1
+        version: 8.2.1(@capacitor/core@9.2.0)
       '@capacitor/android':
         specifier: ^9.2.0
         version: 9.2.0(@capacitor/core@9.2.0)
@@ -135,6 +138,11 @@ importers:
         version: 5.9.3
 
 packages:
+
+  '@anuradev/capacitor-background-mode@8.2.1':
+    resolution: {integrity: sha512-dAPqu/nHV1ddp3GbWlC/tbD5np36DVesLHo8w13eZRY2QHzncdIgmL/X2WxMFkGDxB0vsZt6VIazFa0TMmhbRg==}
+    peerDependencies:
+      '@capacitor/core': '>=8.0.0'
 
   '@babel/code-frame@7.29.20':
     resolution: {integrity: sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA==}
@@ -1794,6 +1802,10 @@ packages:
     resolution: {integrity: sha512-p4a9I6X6nu6IhoGmBqAcbJy1mlC4j27vEPZX9F4L4/vZT3Lyq1VkFHw/V/PUcB9Buo+DG3iHkT0x3Qya58zc3g==}
 
 snapshots:
+
+  '@anuradev/capacitor-background-mode@8.2.1(@capacitor/core@9.2.0)':
+    dependencies:
+      '@capacitor/core': 9.2.0
 
   '@babel/code-frame@7.29.20':
     dependencies:

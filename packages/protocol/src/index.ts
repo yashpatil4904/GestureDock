@@ -43,11 +43,15 @@ export interface MappingProfile {
   rules: MappingRule[];
 }
 
+export type ClientRole = "controller" | "host";
+
 export type HelloMessage = {
   type: "hello";
   protocolVersion: number;
   code: string;
   deviceId: string;
+  /** host = Blender/desktop listener; controller = phone */
+  role?: ClientRole;
 };
 
 export type HelloAckMessage = {
@@ -83,7 +87,13 @@ export type StatusMessage = {
 };
 
 /** Phone controller layout mode. */
-export type PhoneControlMode = "gamepad" | "wheel" | "gyro";
+export type PhoneControlMode = "gamepad" | "wheel" | "gyro" | "blender";
+
+export const BLENDER_NAV_PROFILE_ID = "ctrl-blender-nav";
+
+export function isBlenderNavProfile(id: string): boolean {
+  return id === BLENDER_NAV_PROFILE_ID || id === "ctrl-blender-view";
+}
 
 export interface PadButtons {
   a: boolean;
@@ -118,6 +128,27 @@ export type PadStateMessage = {
   buttons: Partial<PadButtons>;
 };
 
+/**
+ * Phone orientation relative to Calibrate.
+ * Prefer quaternion (qw..qz) — continuous across XY/YZ/XZ plane crossings.
+ * x/y/z Euler degrees are a readout / fallback only (can still gimbal near poles).
+ */
+export type ObjectOrientMessage = {
+  type: "object_orient";
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  /** Relative unit quaternion (calibrate → current). */
+  qw: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  /** Increments each time the user taps Calibrate. */
+  calibrateSeq: number;
+  active: boolean;
+};
+
 export type ProtocolMessage =
   | HelloMessage
   | HelloAckMessage
@@ -125,7 +156,8 @@ export type ProtocolMessage =
   | ProfileSelectMessage
   | CalibrateMessage
   | StatusMessage
-  | PadStateMessage;
+  | PadStateMessage
+  | ObjectOrientMessage;
 
 export const DEFAULT_PAD_BUTTONS: PadButtons = {
   a: false,
@@ -158,6 +190,18 @@ export type PadTarget = (typeof PAD_TARGETS)[number];
 
 export const PROFILES: MappingProfile[] = [
   {
+    id: BLENDER_NAV_PROFILE_ID,
+    name: "Blender Object",
+    category: "controller",
+    description:
+      "Phone orientation drives the active Blender object (install GestureDock addon). Calibrate = (0,0,0) relative neutral.",
+    rules: [
+      { source: "beta", target: "object.orient.x", scale: 1, deadzone: 0.5, clamp: 180 },
+      { source: "gamma", target: "object.orient.y", scale: 1, deadzone: 0.5, clamp: 90 },
+      { source: "alpha", target: "object.orient.z", scale: 1, deadzone: 1, clamp: 180 },
+    ],
+  },
+  {
     id: "ctrl-game-steer",
     name: "Game Steer",
     category: "controller",
@@ -177,18 +221,6 @@ export const PROFILES: MappingProfile[] = [
       { source: "gamma", target: "pad.rightX", scale: 1 / 40, deadzone: 2, clamp: 40 },
       { source: "beta", target: "pad.rightY", scale: 1 / 40, deadzone: 2, clamp: 40 },
       { source: "alpha", target: "pad.leftX", scale: 1 / 60, deadzone: 5, clamp: 60 },
-    ],
-  },
-  {
-    id: "ctrl-blender-view",
-    name: "Blender View",
-    category: "controller",
-    description:
-      "Orbit-style sticks tuned for Blender — enable Joystick in Blender Preferences → Input",
-    rules: [
-      { source: "gamma", target: "pad.rightX", scale: 1 / 50, deadzone: 3, clamp: 50 },
-      { source: "beta", target: "pad.rightY", scale: 1 / 50, deadzone: 3, clamp: 50 },
-      { source: "alpha", target: "pad.leftX", scale: 1 / 70, deadzone: 6, clamp: 70 },
     ],
   },
   {

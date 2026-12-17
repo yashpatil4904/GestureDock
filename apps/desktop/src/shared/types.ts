@@ -36,10 +36,11 @@ export interface ControllerStatusView {
   armed: boolean;
   error: string | null;
   axes: PadAxesView;
-  outputMode: "vigem" | "fallback-mouse-keys" | "idle";
+  outputMode: "vigem" | "fallback-mouse-keys" | "blender-object" | "idle";
   sensitivity: number;
   profileId: string;
-  phoneMode: "gamepad" | "wheel" | "gyro" | null;
+  phoneMode: "gamepad" | "wheel" | "gyro" | "blender" | null;
+  blenderOrbiting: boolean;
 }
 
 export type { MotionMessage };

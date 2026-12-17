@@ -33,9 +33,11 @@ export function ControllerPanel({
       </div>
 
       <p className="muted">
-        {status.connected
-          ? "ViGEm virtual Xbox pad connected — Blender/games see a real controller."
-          : "Armed mode uses mouse look + arrow keys (drives other apps). Real Xbox pad needs the ViGEm native addon build."}
+        {status.outputMode === "blender-object"
+          ? "Streaming object orientation to /orient — start the GestureDock Blender addon (no Arm needed)."
+          : status.connected
+            ? "ViGEm virtual Xbox pad connected."
+            : "Gamepad fallback: mouse look + keys when armed."}
       </p>
 
       <div className="sticks">
