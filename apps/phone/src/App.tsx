@@ -9,6 +9,7 @@ import { PhoneBridge, readQueryParams, type BridgeState } from "./bridge";
 import { BlenderMode } from "./controller/BlenderMode";
 import { GamepadMode } from "./controller/GamepadMode";
 import { GyroMode } from "./controller/GyroMode";
+import { TiltLandscapeShell } from "./controller/TiltLandscapeShell";
 import { emptyButtons } from "./controller/types";
 import { WheelMode } from "./controller/WheelMode";
 import { isNativeApp, prepareNativeShell } from "./native";
@@ -21,6 +22,11 @@ import {
   unwrapRelative,
   type Quat,
 } from "./orientMath";
+import {
+  gyroAxesForScreen,
+  lockLandscapeForTilt,
+  unlockOrientation,
+} from "./orientationLock";
 import { setSessionKeepAlive } from "./sessionKeepAlive";
 import {
   isSensorSecureContext,
@@ -45,7 +51,6 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [left, setLeft] = useState({ x: 0, y: 0 });
   const [right, setRight] = useState({ x: 0, y: 0 });
-  const [wheel, setWheel] = useState(0);
   const [leftTrigger, setLeftTrigger] = useState(0);
   const [rightTrigger, setRightTrigger] = useState(0);
   const [buttons, setButtons] = useState<PadButtons>(emptyButtons);
@@ -59,22 +64,31 @@ export function App() {
   const prevRelRef = useRef<{ alpha: number; beta: number; gamma: number } | null>(null);
   const calibrateSeqRef = useRef(0);
   const wantSessionRef = useRef(false);
+  /** Live steer from WheelMode RAF — avoid setState-per-frame (kills pedal touches). */
+  const wheelLiveRef = useRef(0);
+  const leftTriggerRef = useRef(0);
+  const rightTriggerRef = useRef(0);
+  const buttonsRef = useRef<PadButtons>(emptyButtons());
   const stateRef = useRef({
     mode,
     left,
     right,
-    wheel,
+    wheel: 0,
     leftTrigger,
     rightTrigger,
     buttons,
     calibrated,
   });
 
+  leftTriggerRef.current = leftTrigger;
+  rightTriggerRef.current = rightTrigger;
+  buttonsRef.current = buttons;
+
   stateRef.current = {
     mode,
     left,
     right,
-    wheel,
+    wheel: wheelLiveRef.current,
     leftTrigger,
     rightTrigger,
     buttons,
@@ -84,7 +98,6 @@ export function App() {
 
   useEffect(() => {
     void prepareNativeShell();
-    document.documentElement.classList.add("landscape-app");
     const bridge = new PhoneBridge({
       onState: (state, message) => {
         setBridgeState(state);
@@ -117,13 +130,30 @@ export function App() {
     }
 
     return () => {
-      document.documentElement.classList.remove("landscape-app");
+      void unlockOrientation();
       wantSessionRef.current = false;
       bridge.setAutoReconnect(false);
       bridge.disconnect();
       void setSessionKeepAlive(false);
     };
   }, [initial.code, initial.ws]);
+
+  // Landscape lock ONLY while Tilt/Gyro is active — other modes stay free.
+  // iOS often ignores orientation.lock; TiltLandscapeShell counter-rotates the UI.
+  useEffect(() => {
+    if (mode !== "gyro") {
+      document.documentElement.classList.remove("tilt-landscape-lock");
+      void unlockOrientation();
+      return;
+    }
+    document.documentElement.classList.add("tilt-landscape-lock");
+    void lockLandscapeForTilt();
+    setDetail("Tilt: hold landscape · UI stays locked even if iOS rotates");
+    return () => {
+      document.documentElement.classList.remove("tilt-landscape-lock");
+      void unlockOrientation();
+    };
+  }, [mode]);
 
   useEffect(() => {
     if (!sensorsOn) return;
@@ -220,15 +250,17 @@ export function App() {
       let leftY = s.left.y;
       let rightX = s.right.x;
       let rightY = s.right.y;
-      const wheelVal = s.wheel;
+      const wheelVal = wheelLiveRef.current;
+      const lt = leftTriggerRef.current;
+      const rt = rightTriggerRef.current;
+      const btns = buttonsRef.current;
 
-      // Gyro mode: orientation drives sticks. Gamepad mode: touch only (real pad feel).
+      // Gyro / tilt: screen-aware axes (landscape hold + tilt to turn).
       if (s.mode === "gyro") {
-        const relG = clamp(rel.gamma, -45, 45) / 45;
-        const relB = clamp(rel.beta, -35, 35) / 35;
-        leftX = relG;
-        rightX = relG * 0.85;
-        rightY = -relB;
+        const g = gyroAxesForScreen(rel.beta, rel.gamma);
+        leftX = g.steer;
+        rightX = g.steer * 0.85;
+        rightY = -g.tip;
       }
 
       if (s.mode === "wheel") {
@@ -246,10 +278,10 @@ export function App() {
         leftY,
         rightX,
         rightY,
-        leftTrigger: s.leftTrigger,
-        rightTrigger: s.rightTrigger,
+        leftTrigger: lt,
+        rightTrigger: rt,
         wheel: wheelVal,
-        buttons: s.buttons,
+        buttons: btns,
       });
     }, MIN_INTERVAL_MS);
 
@@ -313,10 +345,16 @@ export function App() {
     // Clear held controls when switching layouts
     setLeft({ x: 0, y: 0 });
     setRight({ x: 0, y: 0 });
-    setWheel(0);
+    wheelLiveRef.current = 0;
     setLeftTrigger(0);
     setRightTrigger(0);
     setButtons(emptyButtons());
+    // Lock is applied in the mode effect (user gesture from this tap helps iOS/Android).
+    if (next === "gyro") {
+      void lockLandscapeForTilt();
+    } else {
+      void unlockOrientation();
+    }
     if (next === "blender") {
       bridgeRef.current?.send({ type: "profile_select", profileId: BLENDER_NAV_PROFILE_ID });
     } else {
@@ -350,8 +388,9 @@ export function App() {
             prevRelRef.current,
           )
         : { alpha: 0, beta: 0, gamma: 0 };
-  const steer = clamp(relative.gamma, -45, 45) / 45;
-  const lookY = clamp(relative.beta, -35, 35) / 35;
+  const gyroMapped = gyroAxesForScreen(relative.beta, relative.gamma);
+  const steer = gyroMapped.steer;
+  const lookY = gyroMapped.tip;
 
   if (!linked) {
     return (
@@ -401,121 +440,129 @@ export function App() {
   const gamepadOnly = mode === "gamepad";
 
   return (
-    <div className={`fullscreen-controller ${gamepadOnly ? "gamepad-only" : ""}`}>
-      {!gamepadOnly ? (
-        <div className="hud">
-          <div className="mode-tabs">
-            {(
-              [
-                ["blender", "Blender"],
-                ["gamepad", "Gamepad"],
-                ["wheel", "Wheel"],
-                ["gyro", "Gyro"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={mode === id ? "active" : ""}
-                onClick={() => selectMode(id)}
-              >
-                {label}
-              </button>
-            ))}
+    <TiltLandscapeShell active={mode === "gyro"}>
+      <div
+        className={`fullscreen-controller ${gamepadOnly ? "gamepad-only" : ""} ${mode === "gyro" ? "tilt-mode" : ""}`}
+      >
+        {!gamepadOnly ? (
+          <div className="hud">
+            <div className="mode-tabs">
+              {(
+                [
+                  ["blender", "Blender"],
+                  ["gamepad", "Gamepad"],
+                  ["wheel", "Wheel"],
+                  ["gyro", "Gyro"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={mode === id ? "active" : ""}
+                  onClick={() => selectMode(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="hud-gear" onClick={() => setShowSettings(true)}>
+              ⚙
+            </button>
+            <span className="hud-live">LIVE</span>
           </div>
-          <button type="button" className="hud-gear" onClick={() => setShowSettings(true)}>
-            ⚙
-          </button>
-          <span className="hud-live">LIVE</span>
+        ) : null}
+
+        <div className={`controller-fill ${gamepadOnly ? "fill-gamepad" : ""}`}>
+          {mode === "blender" ? (
+            <BlenderMode
+              calibrated={calibrated}
+              relative={relative}
+              onCalibrate={calibrate}
+              onEnableGyro={enableSensors}
+              sensorsOn={sensorsOn}
+            />
+          ) : null}
+          {mode === "gamepad" ? (
+            <GamepadMode
+              left={left}
+              right={right}
+              buttons={buttons}
+              leftTrigger={leftTrigger}
+              rightTrigger={rightTrigger}
+              onLeft={(x, y) => setLeft({ x, y })}
+              onRight={(x, y) => setRight({ x, y })}
+              onButton={setButton}
+              onTrigger={(side, value) =>
+                side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
+              }
+              onSelectMode={selectMode}
+            />
+          ) : null}
+          {mode === "wheel" ? (
+            <WheelMode
+              leftTrigger={leftTrigger}
+              rightTrigger={rightTrigger}
+              buttons={buttons}
+              onWheel={(v) => {
+                wheelLiveRef.current = v;
+              }}
+              onTrigger={(side, value) =>
+                side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
+              }
+              onButton={setButton}
+            />
+          ) : null}
+          {mode === "gyro" ? (
+            <GyroMode
+              angles={angles}
+              steer={steer}
+              lookX={steer}
+              lookY={-lookY}
+              buttons={buttons}
+              leftTrigger={leftTrigger}
+              rightTrigger={rightTrigger}
+              onButton={setButton}
+              onTrigger={(side, value) =>
+                side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
+              }
+              onCalibrate={calibrate}
+            />
+          ) : null}
         </div>
-      ) : null}
 
-      <div className={`controller-fill ${gamepadOnly ? "fill-gamepad" : ""}`}>
-        {mode === "blender" ? (
-          <BlenderMode
-            calibrated={calibrated}
-            relative={relative}
-            onCalibrate={calibrate}
-            onEnableGyro={enableSensors}
-            sensorsOn={sensorsOn}
-          />
-        ) : null}
-        {mode === "gamepad" ? (
-          <GamepadMode
-            left={left}
-            right={right}
-            buttons={buttons}
-            leftTrigger={leftTrigger}
-            rightTrigger={rightTrigger}
-            onLeft={(x, y) => setLeft({ x, y })}
-            onRight={(x, y) => setRight({ x, y })}
-            onButton={setButton}
-            onTrigger={(side, value) =>
-              side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
-            }
-            onSelectMode={selectMode}
-          />
-        ) : null}
-        {mode === "wheel" ? (
-          <WheelMode
-            wheel={wheel}
-            leftTrigger={leftTrigger}
-            rightTrigger={rightTrigger}
-            onWheel={setWheel}
-            onTrigger={(side, value) =>
-              side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
-            }
-          />
-        ) : null}
-        {mode === "gyro" ? (
-          <GyroMode
-            angles={angles}
-            steer={steer}
-            lookX={steer}
-            lookY={-lookY}
-            buttons={buttons}
-            onButton={setButton}
-            onCalibrate={calibrate}
-          />
-        ) : null}
-      </div>
-
-      {showSettings ? (
-        <div className="settings-overlay" onClick={() => setShowSettings(false)}>
-          <div className="settings-sheet" onClick={(e) => e.stopPropagation()}>
-            <h2>Session</h2>
-            <p className="hint">{detail || "Connected to desktop"}</p>
-            <div className="pair-actions">
-              <button type="button" className="secondary" onClick={enableSensors}>
-                Enable sensors
-              </button>
-              <button type="button" className="secondary" onClick={calibrate}>
-                Calibrate
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => {
-                  wantSessionRef.current = false;
-                  bridgeRef.current?.setAutoReconnect(false);
-                  void setSessionKeepAlive(false);
-                  bridgeRef.current?.disconnect();
-                  setShowSettings(false);
-                }}
-              >
-                Disconnect
-              </button>
-              <button type="button" className="primary" onClick={() => setShowSettings(false)}>
-                Back
-              </button>
+        {showSettings ? (
+          <div className="settings-overlay" onClick={() => setShowSettings(false)}>
+            <div className="settings-sheet" onClick={(e) => e.stopPropagation()}>
+              <h2>Session</h2>
+              <p className="hint">{detail || "Connected to desktop"}</p>
+              <div className="pair-actions">
+                <button type="button" className="secondary" onClick={enableSensors}>
+                  Enable sensors
+                </button>
+                <button type="button" className="secondary" onClick={calibrate}>
+                  Calibrate
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    wantSessionRef.current = false;
+                    bridgeRef.current?.setAutoReconnect(false);
+                    void setSessionKeepAlive(false);
+                    bridgeRef.current?.disconnect();
+                    setShowSettings(false);
+                  }}
+                >
+                  Disconnect
+                </button>
+                <button type="button" className="primary" onClick={() => setShowSettings(false)}>
+                  Back
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      ) : null}
-    </div>
+        ) : null}
+      </div>
+    </TiltLandscapeShell>
   );
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, v));
 }

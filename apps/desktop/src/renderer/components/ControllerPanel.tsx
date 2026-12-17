@@ -35,9 +35,11 @@ export function ControllerPanel({
       <p className="muted">
         {status.outputMode === "blender-object"
           ? "Streaming object orientation to /orient — start the GestureDock Blender addon (no Arm needed)."
-          : status.connected
-            ? "ViGEm virtual Xbox pad connected — buttons + sticks feed games."
-            : "Gamepad fallback: mouse look + WASD/keys when armed."}
+          : status.outputMode === "vigem+keys"
+            ? "Racing keys: tilt/stick→A/D · GAS=W · BRAKE=S · HANDBRAKE=Space · NITRO=N. Click the game."
+            : status.connected
+              ? "ViGEm virtual Xbox pad connected — buttons + sticks feed games."
+              : "Gamepad fallback: mouse look + WASD/keys when armed."}
       </p>
 
       <div className="sticks">

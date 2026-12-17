@@ -29,7 +29,6 @@
 }
 
 html,
-html.landscape-app,
 body,
 #root {
   margin: 0;
@@ -878,66 +877,165 @@ input {
   padding: 0;
 }
 
-/* —— Wheel fill —— */
-.mode-wheel {
+/* —— Wheel fill (editable board) —— */
+.mode-wheel-board {
+  position: relative;
   height: 100%;
   width: 100%;
-  display: grid;
-  grid-template-columns: minmax(56px, 16%) minmax(0, 1fr) minmax(56px, 16%);
-  align-items: stretch;
-  gap: clamp(6px, 1.5vw, 14px);
-  padding: 4px 2px;
   overflow: hidden;
   min-height: 0;
+  touch-action: none;
 }
 
-.wheel-side {
+.mode-wheel-board.is-editing .gpw {
+  outline: 1px dashed rgba(100, 200, 255, 0.35);
+  outline-offset: 2px;
+}
+
+.mode-wheel-board .gpw {
+  position: absolute;
   display: flex;
   align-items: stretch;
+  justify-content: stretch;
+}
+
+.mode-wheel-board .gpw > .hold-btn,
+.mode-wheel-board .gpw > .steering-wheel,
+.mode-wheel-board .gpw > .wheel-edit-ghost {
+  width: 100%;
+  height: 100%;
+}
+
+.wheel-w-steer .steering-wheel {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+}
+
+.wheel-w-pedal .pedal {
+  max-width: none;
+}
+
+.wheel-w-angle {
+  display: flex;
+  align-items: center;
   justify-content: center;
-  min-height: 0;
+  pointer-events: none;
 }
 
 .pedal {
+  position: relative;
   width: 100%;
-  max-width: 96px;
   height: 100%;
-  max-height: 100%;
   border-radius: 18px;
+  overflow: hidden;
+  padding: 0;
+  isolation: isolate;
+}
+
+.pedal-label {
+  position: relative;
+  z-index: 2;
   writing-mode: vertical-rl;
   text-orientation: mixed;
   letter-spacing: 0.2em;
   font-size: clamp(0.8rem, 2.4vh, 1rem);
-  padding: 12px 0;
+  font-weight: 800;
+}
+
+.pedal-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  pointer-events: none;
+  transition: height 40ms linear;
 }
 
 .pedal.brake {
-  background: rgba(255, 92, 92, 0.16);
+  background: rgba(255, 92, 92, 0.12);
   border-color: rgba(255, 92, 92, 0.5);
 }
+.pedal.brake .pedal-fill {
+  background: linear-gradient(180deg, rgba(255, 120, 100, 0.15), rgba(255, 70, 70, 0.55));
+}
 .pedal.gas {
-  background: rgba(61, 220, 132, 0.16);
+  background: rgba(61, 220, 132, 0.12);
   border-color: rgba(61, 220, 132, 0.5);
 }
+.pedal.gas .pedal-fill {
+  background: linear-gradient(180deg, rgba(100, 255, 170, 0.15), rgba(40, 200, 110, 0.55));
+}
 
-.wheel-center {
+.wheel-angle {
+  font-size: 0.72rem;
+  letter-spacing: 0.18em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.steering-wheel {
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: grab;
+  transition: filter 0.15s ease;
+  will-change: transform;
+  margin: 0 auto;
+}
+
+.steering-wheel.is-held {
+  cursor: grabbing;
+  filter: brightness(1.08);
+}
+
+.wheel-edit-ghost {
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  border: 1px dashed rgba(120, 200, 255, 0.55);
+  background: rgba(20, 40, 70, 0.55);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: clamp(8px, 1.5vh, 14px);
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
+  gap: 8px;
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  font-weight: 800;
+  color: var(--ink);
 }
 
-.steering-wheel {
-  width: min(58vh, 48vw, 280px);
-  max-width: 100%;
-  max-height: calc(100% - 40px);
-  aspect-ratio: 1;
-  display: grid;
-  place-items: center;
+.wheel-size-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.wheel-size-btns button {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid var(--stroke);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ink);
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+
+.wheel-resize-handle {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px 0 10px 0;
+  background: linear-gradient(135deg, transparent 45%, rgba(100, 200, 255, 0.85) 45%);
+  z-index: 5;
+  touch-action: none;
 }
 
 .wheel-rim {
@@ -945,34 +1043,41 @@ input {
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  border: clamp(10px, 2.8vw, 18px) solid rgba(180, 220, 255, 0.55);
+  border: clamp(12px, 3vw, 20px) solid #2a2e36;
   box-shadow:
-    inset 0 0 40px rgba(62, 203, 255, 0.2),
-    0 0 50px rgba(62, 203, 255, 0.12);
-  background: radial-gradient(circle at 50% 50%, rgba(20, 40, 60, 0.95), rgba(5, 12, 22, 0.98));
+    inset 0 0 0 3px rgba(255, 255, 255, 0.08),
+    inset 0 8px 24px rgba(0, 0, 0, 0.55),
+    0 10px 28px rgba(0, 0, 0, 0.45);
+  background:
+    radial-gradient(circle at 50% 42%, #3a404c 0%, #1a1d24 55%, #0c0e12 100%);
 }
 
 .wheel-hub {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 20%;
-  height: 20%;
+  width: 22%;
+  height: 22%;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: linear-gradient(180deg, #9fe9ff, #1f6f9a);
+  background: radial-gradient(circle at 35% 30%, #6a7180, #22262e 70%);
+  box-shadow:
+    inset 0 2px 4px rgba(255, 255, 255, 0.2),
+    0 4px 10px rgba(0, 0, 0, 0.45);
+  border: 2px solid rgba(255, 255, 255, 0.12);
 }
 
 .wheel-spoke {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 10px;
-  height: 44%;
-  margin-left: -5px;
+  width: 12px;
+  height: 42%;
+  margin-left: -6px;
   transform-origin: 50% 0;
-  background: rgba(160, 210, 255, 0.35);
+  background: linear-gradient(180deg, #4a5160, #1e222a);
   border-radius: 6px;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.12);
 }
 .wheel-spoke.s1 {
   transform: rotate(0deg);
@@ -984,25 +1089,101 @@ input {
   transform: rotate(240deg);
 }
 
-.gear-pill {
-  padding: 8px 18px;
-  border-radius: 999px;
-  border: 1px solid var(--stroke);
-  letter-spacing: 0.22em;
-  font-size: 0.72rem;
-  color: var(--muted);
-  flex-shrink: 0;
+.wheel-mark {
+  position: absolute;
+  top: 6%;
+  width: 10%;
+  height: 4%;
+  border-radius: 3px;
+  background: #e25555;
+  box-shadow: 0 0 8px rgba(226, 85, 85, 0.5);
+}
+.wheel-mark.left {
+  left: 18%;
+  transform: rotate(-35deg);
+}
+.wheel-mark.right {
+  right: 18%;
+  transform: rotate(35deg);
 }
 
-/* —— Gyro fill —— */
+.wheel-handbrake,
+.wheel-nitro {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 12px;
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  font-weight: 800;
+}
+
+.wheel-handbrake {
+  background: rgba(245, 213, 71, 0.12);
+  border-color: rgba(245, 213, 71, 0.45);
+}
+.wheel-nitro {
+  background: rgba(78, 161, 255, 0.12);
+  border-color: rgba(78, 161, 255, 0.45);
+}
+
+/* —— Gyro / tilt: visual landscape shell (iOS ignores orientation.lock) —— */
+html.tilt-landscape-lock,
+html.tilt-landscape-lock body,
+html.tilt-landscape-lock #root {
+  overflow: hidden !important;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.tilt-visual-lock {
+  box-sizing: border-box;
+}
+
+.tilt-visual-lock .fullscreen-controller.tilt-mode {
+  width: 100%;
+  height: 100%;
+}
+
 .mode-gyro {
   height: 100%;
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(88px, 110px);
+  grid-template-columns: minmax(52px, 14%) minmax(0, 1fr) minmax(52px, 14%);
   gap: 8px;
   overflow: hidden;
   min-height: 0;
+  touch-action: none;
+}
+
+.gyro-side {
+  display: flex;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.gyro-side .pedal {
+  width: 100%;
+  max-width: none;
+}
+
+.gyro-extra {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  display: flex;
+  gap: 8px;
+  z-index: 2;
+}
+
+.gyro-extra .hold-btn {
+  flex: 1;
+  min-height: 40px;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
 }
 
 .gyro-visual {
@@ -1057,29 +1238,13 @@ input {
 }
 
 .gyro-hint {
-  bottom: 36px;
+  bottom: 58px;
   font-size: clamp(0.72rem, 2vh, 0.85rem);
 }
 .gyro-readout {
-  bottom: 12px;
+  bottom: 40px;
   font-variant-numeric: tabular-nums;
   font-size: 0.8rem;
-}
-
-.gyro-actions {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  gap: 12px;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.gyro-actions .face {
-  --face: clamp(40px, 9vh, 56px);
-  width: var(--face);
-  height: var(--face);
 }
 
 .ctrl-label {

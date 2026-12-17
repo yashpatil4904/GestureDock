@@ -12,11 +12,11 @@ import {
   type PhoneControlMode,
 } from "@gesturedock/protocol";
 import { BlenderNavInput } from "./blenderNav";
-import { OsInputFallback } from "./osInput";
+import { OsInputFallback, RacingKeyboardAssist } from "./osInput";
 import { VirtualPad, type PadAxes, type VirtualPadStatus } from "./virtualPad";
 
 export interface ControllerHostStatus extends VirtualPadStatus {
-  outputMode: "vigem" | "fallback-mouse-keys" | "blender-object" | "idle";
+  outputMode: "vigem" | "vigem+keys" | "fallback-mouse-keys" | "blender-object" | "idle";
   sensitivity: number;
   profileId: string;
   phoneMode: PadStateMessage["mode"] | null;
@@ -33,6 +33,7 @@ function isTouchPadMode(mode: PhoneControlMode | null | undefined): boolean {
 export class ControllerHost {
   private pad = new VirtualPad();
   private fallback = new OsInputFallback();
+  private racingKeys = new RacingKeyboardAssist();
   private blender = new BlenderNavInput();
   private profileId = BLENDER_NAV_PROFILE_ID;
   private smoothed: Record<string, number> = {};
@@ -50,6 +51,7 @@ export class ControllerHost {
   init(): ControllerHostStatus {
     this.pad.init();
     this.fallback.setEnabled(false);
+    this.racingKeys.setEnabled(false);
     this.blender.setEnabled(false);
     return this.getStatus();
   }
@@ -57,6 +59,8 @@ export class ControllerHost {
   dispose(): void {
     this.fallback.setEnabled(false);
     this.fallback.releaseAll();
+    this.racingKeys.setEnabled(false);
+    this.racingKeys.releaseAll();
     this.blender.setEnabled(false);
     this.blender.release();
     this.pad.dispose();
@@ -80,6 +84,8 @@ export class ControllerHost {
     if (!armed) {
       this.fallback.setEnabled(false);
       this.fallback.releaseAll();
+      this.racingKeys.setEnabled(false);
+      this.racingKeys.releaseAll();
       this.blender.setEnabled(false);
       this.blender.release();
       this.pad.resetAll();
@@ -97,13 +103,11 @@ export class ControllerHost {
   }
 
   onMotion(motion: MotionMessage): ControllerHostStatus {
-    // Touch gamepad/wheel owns the stream — ignore gyro motion mapping.
     if (isTouchPadMode(this.phoneMode) && this.phoneMode !== "gyro") {
       return this.getStatus();
     }
 
     if (this.isBlenderObjectActive()) {
-      // Object rotation is applied by the Blender addon via GET /orient.
       this.blender.setEnabled(false);
       this.blender.release();
       this.fallback.setEnabled(false);
@@ -114,9 +118,6 @@ export class ControllerHost {
       return this.getStatus();
     }
 
-    // Gyro mode on phone already packs axes into pad_state; only use motion
-    // mapping when desktop profile is an orientation→pad profile and phone
-    // is not sending touch pad_state for gamepad/wheel.
     if (this.phoneMode === "gyro") {
       return this.getStatus();
     }
@@ -140,7 +141,6 @@ export class ControllerHost {
     const prevMode = this.phoneMode;
     this.phoneMode = state.mode;
 
-    // Entering touch-controller modes: auto-arm so games receive input immediately.
     if (isTouchPadMode(state.mode) && !isTouchPadMode(prevMode)) {
       if (!this.pad.getStatus().armed) {
         this.pad.setArmed(true);
@@ -149,10 +149,10 @@ export class ControllerHost {
     }
 
     if (state.mode === "blender") {
-      // Blender mode streams motion separately; ignore pad axes/buttons.
       if (isTouchPadMode(prevMode) && this.pad.getStatus().armed) {
         this.pad.setArmed(false);
       }
+      this.racingKeys.setEnabled(false);
       this.syncOutputRouting();
       return this.getStatus();
     }
@@ -170,21 +170,27 @@ export class ControllerHost {
 
     if (state.mode === "wheel" && state.wheel != null) {
       leftX = state.wheel;
+      leftY = 0;
+      rightX = 0;
+      rightY = 0;
     }
+
+    const stickScale = state.mode === "wheel" ? 1 : sens;
 
     this.lastButtons = { ...DEFAULT_PAD_BUTTONS, ...state.buttons };
     this.lastAxes = this.pad.applyPad(
       {
-        leftX: leftX * sens,
-        leftY: leftY * sens,
-        rightX: rightX * sens,
-        rightY: rightY * sens,
+        leftX: leftX * stickScale,
+        leftY: leftY * stickScale,
+        rightX: rightX * stickScale,
+        rightY: rightY * stickScale,
         leftTrigger,
         rightTrigger,
       },
       this.lastButtons,
     );
     this.pushGamepadFallback();
+    this.pushRacingKeys();
     return this.getStatus();
   }
 
@@ -193,10 +199,15 @@ export class ControllerHost {
     const blender = this.blender.getStatus();
     let outputMode: ControllerHostStatus["outputMode"] = "idle";
     if (this.isBlenderObjectActive()) {
-      // Addon polls /orient — no Arm / OS injection required
       outputMode = "blender-object";
     } else if (pad.armed) {
-      outputMode = pad.connected ? "vigem" : "fallback-mouse-keys";
+      if (pad.connected && (this.phoneMode === "wheel" || this.phoneMode === "gyro")) {
+        outputMode = "vigem+keys";
+      } else if (pad.connected) {
+        outputMode = "vigem";
+      } else {
+        outputMode = "fallback-mouse-keys";
+      }
     }
     return {
       ...pad,
@@ -222,6 +233,7 @@ export class ControllerHost {
     if (!armed) {
       this.blender.setEnabled(false);
       this.fallback.setEnabled(false);
+      this.racingKeys.setEnabled(false);
       return;
     }
 
@@ -230,10 +242,14 @@ export class ControllerHost {
       this.blender.release();
       this.fallback.setEnabled(false);
       this.fallback.releaseAll();
+      this.racingKeys.setEnabled(false);
+      this.racingKeys.releaseAll();
     } else {
       this.blender.setEnabled(false);
       this.blender.release();
       this.fallback.setEnabled(!this.pad.getStatus().connected);
+      const racing = this.phoneMode === "wheel" || this.phoneMode === "gyro";
+      this.racingKeys.setEnabled(racing);
     }
   }
 
@@ -249,5 +265,18 @@ export class ControllerHost {
     } else {
       this.fallback.setEnabled(false);
     }
+  }
+
+  private pushRacingKeys(): void {
+    const racing = this.phoneMode === "wheel" || this.phoneMode === "gyro";
+    if (!racing || !this.pad.getStatus().armed) {
+      this.racingKeys.setEnabled(false);
+      return;
+    }
+    this.racingKeys.setEnabled(true);
+    // Gyro/tilt: also send A/D from steer. Wheel: stick already steers via ViGEm.
+    this.racingKeys.apply(this.lastAxes, this.lastButtons, {
+      steerKeys: this.phoneMode === "gyro",
+    });
   }
 }

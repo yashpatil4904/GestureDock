@@ -54,7 +54,7 @@ export interface ControllerStatusView {
   error: string | null;
   axes: PadAxesView;
   buttons: PadButtonsView;
-  outputMode: "vigem" | "fallback-mouse-keys" | "blender-object" | "idle";
+  outputMode: "vigem" | "vigem+keys" | "fallback-mouse-keys" | "blender-object" | "idle";
   sensitivity: number;
   profileId: string;
   phoneMode: "gamepad" | "wheel" | "gyro" | "blender" | null;
