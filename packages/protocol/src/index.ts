@@ -2,10 +2,13 @@
 
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_BRIDGE_PORT = 47831;
+/** Cleartext WS for native Capacitor apps (avoids self-signed WSS trust issues). */
+export const CLEARTEXT_BRIDGE_PORT = 47832;
 /** WebSocket path on the HTTPS bridge (same origin as the phone UI). */
 export const BRIDGE_WS_PATH = "/bridge";
 
 export type OrientationAxis = "alpha" | "beta" | "gamma";
+export type ProfileCategory = "demo" | "controller";
 
 export interface MotionSample {
   t: number;
@@ -22,7 +25,7 @@ export interface MotionSample {
 export interface MappingRule {
   /** Sensor axis after calibration (relative degrees). */
   source: OrientationAxis;
-  /** Dot-path target consumed by a demo mapper, e.g. model.rotation.y */
+  /** Dot-path target consumed by a demo/controller mapper. */
   target: string;
   /** Degrees of input → units of output. */
   scale?: number;
@@ -36,6 +39,7 @@ export interface MappingProfile {
   id: string;
   name: string;
   description?: string;
+  category: ProfileCategory;
   rules: MappingRule[];
 }
 
@@ -51,7 +55,7 @@ export type HelloAckMessage = {
   ok: boolean;
   reason?: string;
   profileId?: string;
-  profiles?: Array<Pick<MappingProfile, "id" | "name">>;
+  profiles?: Array<Pick<MappingProfile, "id" | "name" | "category">>;
 };
 
 export type MotionMessage = {
@@ -78,19 +82,120 @@ export type StatusMessage = {
   clientCount: number;
 };
 
+/** Phone controller layout mode. */
+export type PhoneControlMode = "gamepad" | "wheel" | "gyro";
+
+export interface PadButtons {
+  a: boolean;
+  b: boolean;
+  x: boolean;
+  y: boolean;
+  lb: boolean;
+  rb: boolean;
+  ls: boolean;
+  rs: boolean;
+  start: boolean;
+  back: boolean;
+  dpadUp: boolean;
+  dpadDown: boolean;
+  dpadLeft: boolean;
+  dpadRight: boolean;
+}
+
+/** Full touch/gyro gamepad snapshot from the phone app. */
+export type PadStateMessage = {
+  type: "pad_state";
+  t: number;
+  mode: PhoneControlMode;
+  leftX: number;
+  leftY: number;
+  rightX: number;
+  rightY: number;
+  leftTrigger: number;
+  rightTrigger: number;
+  /** Steering wheel angle −1…1 (wheel mode). */
+  wheel?: number;
+  buttons: Partial<PadButtons>;
+};
+
 export type ProtocolMessage =
   | HelloMessage
   | HelloAckMessage
   | MotionMessage
   | ProfileSelectMessage
   | CalibrateMessage
-  | StatusMessage;
+  | StatusMessage
+  | PadStateMessage;
+
+export const DEFAULT_PAD_BUTTONS: PadButtons = {
+  a: false,
+  b: false,
+  x: false,
+  y: false,
+  lb: false,
+  rb: false,
+  ls: false,
+  rs: false,
+  start: false,
+  back: false,
+  dpadUp: false,
+  dpadDown: false,
+  dpadLeft: false,
+  dpadRight: false,
+};
+
+/** Stick/trigger targets for the virtual Xbox pad (−1…1 sticks, 0…1 triggers). */
+export const PAD_TARGETS = [
+  "pad.leftX",
+  "pad.leftY",
+  "pad.rightX",
+  "pad.rightY",
+  "pad.leftTrigger",
+  "pad.rightTrigger",
+] as const;
+
+export type PadTarget = (typeof PAD_TARGETS)[number];
 
 export const PROFILES: MappingProfile[] = [
   {
+    id: "ctrl-game-steer",
+    name: "Game Steer",
+    category: "controller",
+    description: "Tilt to steer/pitch — left stick for racing, flight, and twin-stick style games",
+    rules: [
+      { source: "gamma", target: "pad.leftX", scale: 1 / 35, deadzone: 3, clamp: 35 },
+      { source: "beta", target: "pad.leftY", scale: 1 / 35, deadzone: 3, clamp: 35 },
+      { source: "alpha", target: "pad.rightTrigger", scale: 1 / 90, deadzone: 8, clamp: 90 },
+    ],
+  },
+  {
+    id: "ctrl-3d-orbit",
+    name: "3D Orbit",
+    category: "controller",
+    description: "Tilt/twist as right-stick orbit — works in games and 3D tools that bind look axes",
+    rules: [
+      { source: "gamma", target: "pad.rightX", scale: 1 / 40, deadzone: 2, clamp: 40 },
+      { source: "beta", target: "pad.rightY", scale: 1 / 40, deadzone: 2, clamp: 40 },
+      { source: "alpha", target: "pad.leftX", scale: 1 / 60, deadzone: 5, clamp: 60 },
+    ],
+  },
+  {
+    id: "ctrl-blender-view",
+    name: "Blender View",
+    category: "controller",
+    description:
+      "Orbit-style sticks tuned for Blender — enable Joystick in Blender Preferences → Input",
+    rules: [
+      { source: "gamma", target: "pad.rightX", scale: 1 / 50, deadzone: 3, clamp: 50 },
+      { source: "beta", target: "pad.rightY", scale: 1 / 50, deadzone: 3, clamp: 50 },
+      { source: "alpha", target: "pad.leftX", scale: 1 / 70, deadzone: 6, clamp: 70 },
+    ],
+  },
+  {
     id: "demo-3d-rotate",
     name: "3D Rotate",
-    description: "Tilt and twist the phone to rotate a 3D model",
+    category: "demo",
+    description: "Tilt and twist the phone to rotate a 3D model (in-app demo)",
     rules: [
       { source: "beta", target: "model.rotation.x", scale: Math.PI / 180, deadzone: 2, clamp: 60 },
       { source: "gamma", target: "model.rotation.y", scale: Math.PI / 180, deadzone: 2, clamp: 60 },
@@ -100,7 +205,8 @@ export const PROFILES: MappingProfile[] = [
   {
     id: "demo-timeline",
     name: "Timeline Scrub",
-    description: "Tilt left/right to scrub a timeline playhead",
+    category: "demo",
+    description: "Tilt left/right to scrub a timeline playhead (in-app demo)",
     rules: [
       { source: "gamma", target: "timeline.rate", scale: 1 / 45, deadzone: 4, clamp: 45 },
       { source: "beta", target: "timeline.fine", scale: 1 / 90, deadzone: 6, clamp: 30 },
@@ -110,6 +216,10 @@ export const PROFILES: MappingProfile[] = [
 
 export function getProfile(id: string): MappingProfile | undefined {
   return PROFILES.find((p) => p.id === id);
+}
+
+export function isControllerProfile(id: string): boolean {
+  return getProfile(id)?.category === "controller";
 }
 
 export function encodeMessage(message: ProtocolMessage): string {

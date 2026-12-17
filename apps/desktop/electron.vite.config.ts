@@ -5,7 +5,10 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   main: {
     plugins: [
-      externalizeDepsPlugin({ exclude: ["@gesturedock/protocol", "selfsigned"] }),
+      externalizeDepsPlugin({
+        exclude: ["@gesturedock/protocol", "selfsigned"],
+        // koffi + vigemclient are native — keep external
+      }),
     ],
     build: {
       rollupOptions: {

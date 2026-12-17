@@ -1,22 +1,50 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, globalShortcut, ipcMain } from "electron";
 import { join } from "node:path";
 import {
   BRIDGE_WS_PATH,
+  CLEARTEXT_BRIDGE_PORT,
   DEFAULT_BRIDGE_PORT,
   PROFILES,
+  isControllerProfile,
   type MotionMessage,
+  type PadStateMessage,
 } from "@gesturedock/protocol";
 import { BridgeServer, type BridgeSnapshot } from "./bridgeServer";
 import { loadOrCreateDevCerts } from "./certs";
+import { ControllerHost } from "./controllerHost";
 import { getLanIPv4 } from "./lan";
 
 let mainWindow: BrowserWindow | null = null;
 let bridge: BridgeServer | null = null;
 let latestSnapshot: BridgeSnapshot | null = null;
+const controller = new ControllerHost();
 
 function phonePairUrl(code: string, lanIp: string, bridgePort: number): string {
-  // Same HTTPS origin as WSS — required for iOS Safari sensors + no mixed-content block.
   return `https://${lanIp}:${bridgePort}/?code=${encodeURIComponent(code)}`;
+}
+
+function nativeWsUrl(lanIp: string, cleartextPort: number): string {
+  return `ws://${lanIp}:${cleartextPort}${BRIDGE_WS_PATH}`;
+}
+
+function enrichSnapshot(snapshot: BridgeSnapshot) {
+  const lanIp = getLanIPv4();
+  return {
+    ...snapshot,
+    lanIp,
+    phoneUrl: phonePairUrl(snapshot.code, lanIp, snapshot.port),
+    nativeWsUrl: nativeWsUrl(lanIp, snapshot.cleartextPort),
+    profiles: profilePayload(),
+  };
+}
+
+function profilePayload() {
+  return PROFILES.map(({ id, name, description, category }) => ({
+    id,
+    name,
+    description,
+    category,
+  }));
 }
 
 function createWindow(): void {
@@ -46,18 +74,21 @@ function createWindow(): void {
 }
 
 function pushMotion(motion: MotionMessage): void {
+  const ctrl = controller.onMotion(motion);
   mainWindow?.webContents.send("gesturedock:motion", motion);
+  mainWindow?.webContents.send("gesturedock:controller", ctrl);
+}
+
+function pushPadState(pad: PadStateMessage): void {
+  const ctrl = controller.onPadState(pad);
+  mainWindow?.webContents.send("gesturedock:controller", ctrl);
 }
 
 function pushSnapshot(snapshot: BridgeSnapshot): void {
   latestSnapshot = snapshot;
-  const lanIp = getLanIPv4();
-  mainWindow?.webContents.send("gesturedock:snapshot", {
-    ...snapshot,
-    lanIp,
-    phoneUrl: phonePairUrl(snapshot.code, lanIp, snapshot.port),
-    profiles: PROFILES.map(({ id, name, description }) => ({ id, name, description })),
-  });
+  controller.setProfile(snapshot.profileId);
+  mainWindow?.webContents.send("gesturedock:snapshot", enrichSnapshot(snapshot));
+  mainWindow?.webContents.send("gesturedock:controller", controller.getStatus());
 }
 
 function pushLog(line: string): void {
@@ -70,6 +101,7 @@ async function startBridge(): Promise<void> {
   bridge = new BridgeServer(
     {
       onMotion: pushMotion,
+      onPadState: pushPadState,
       onSnapshot: pushSnapshot,
       onLog: pushLog,
     },
@@ -77,25 +109,23 @@ async function startBridge(): Promise<void> {
   );
   const snapshot = await bridge.start(DEFAULT_BRIDGE_PORT);
   pushSnapshot(snapshot);
-  pushLog(`iOS: open ${phonePairUrl(snapshot.code, lanIp, snapshot.port)} and trust the certificate warning`);
-  pushLog(`WebSocket path ${BRIDGE_WS_PATH} (wss)`);
+  pushLog(`Safari/PWA: ${phonePairUrl(snapshot.code, lanIp, snapshot.port)}`);
+  pushLog(`Native app WS: ${nativeWsUrl(lanIp, snapshot.cleartextPort)}`);
 }
 
 function registerIpc(): void {
   ipcMain.handle("gesturedock:get-bootstrap", () => {
-    const lanIp = getLanIPv4();
     const snapshot = latestSnapshot ?? {
       port: DEFAULT_BRIDGE_PORT,
+      cleartextPort: CLEARTEXT_BRIDGE_PORT,
       code: "----",
-      profileId: PROFILES[0]?.id ?? "demo-3d-rotate",
+      profileId: PROFILES[0]?.id ?? "ctrl-game-steer",
       linked: false,
       clientCount: 0,
     };
     return {
-      ...snapshot,
-      lanIp,
-      phoneUrl: phonePairUrl(snapshot.code, lanIp, snapshot.port),
-      profiles: PROFILES.map(({ id, name, description }) => ({ id, name, description })),
+      ...enrichSnapshot(snapshot),
+      controller: controller.getStatus(),
     };
   });
 
@@ -108,15 +138,43 @@ function registerIpc(): void {
 
   ipcMain.handle("gesturedock:set-profile", (_event, profileId: string) => {
     if (!bridge) return null;
+    if (isControllerProfile(profileId)) {
+      // Switching into controller mode should not stay armed accidentally from a prior session feel —
+      // keep arm state but reset axes via setProfile.
+    }
     const snapshot = bridge.setProfile(profileId);
+    controller.setProfile(profileId);
     pushSnapshot(snapshot);
-    return snapshot;
+    return { snapshot, controller: controller.getStatus() };
   });
+
+  ipcMain.handle("gesturedock:set-armed", (_event, armed: boolean) => {
+    const status = controller.setArmed(armed);
+    pushLog(armed ? "Controller ARMED — driving OS / virtual pad" : "Controller disarmed");
+    mainWindow?.webContents.send("gesturedock:controller", status);
+    return status;
+  });
+
+  ipcMain.handle("gesturedock:set-sensitivity", (_event, value: number) => {
+    const status = controller.setSensitivity(value);
+    mainWindow?.webContents.send("gesturedock:controller", status);
+    return status;
+  });
+
+  ipcMain.handle("gesturedock:get-controller", () => controller.getStatus());
 }
 
 app.whenReady().then(async () => {
   registerIpc();
+  const padStatus = controller.init();
   createWindow();
+
+  if (padStatus.connected) {
+    pushLog("ViGEm virtual Xbox controller ready");
+  } else {
+    pushLog("ViGEm addon not built — armed mode uses mouse look + arrow keys (works outside GestureDock)");
+  }
+
   try {
     await startBridge();
   } catch (error) {
@@ -125,12 +183,25 @@ app.whenReady().then(async () => {
     pushLog(`Failed to start bridge: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  globalShortcut.register("CommandOrControl+Shift+G", () => {
+    const next = !controller.getStatus().armed;
+    const status = controller.setArmed(next);
+    pushLog(next ? "Armed via hotkey" : "Disarmed via hotkey");
+    mainWindow?.webContents.send("gesturedock:controller", status);
+  });
+
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
+  controller.dispose();
+});
+
 app.on("window-all-closed", async () => {
   await bridge?.stop();
+  controller.dispose();
   if (process.platform !== "darwin") app.quit();
 });

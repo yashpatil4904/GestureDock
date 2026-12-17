@@ -7,9 +7,17 @@
     "dev": "vite --host --port 5174",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --noEmit",
-    "preview": "vite preview --host --port 5174"
+    "preview": "vite preview --host --port 5174",
+    "cap:sync": "pnpm build && cap sync",
+    "cap:android": "pnpm cap:sync && cap open android"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/status-bar": "^9.0.2",
+    "@capawesome/capacitor-keep-awake": "^9.0.0",
     "@gesturedock/protocol": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

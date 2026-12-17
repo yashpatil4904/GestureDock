@@ -2,12 +2,11 @@
 
 Your phone becomes a wireless physical interface for any computer.
 
-## MVP
+## What it is
 
-Local-first motion control: phone sensors stream over WebSocket to a desktop host that maps orientation to:
+Your phone becomes a **3D motion controller** for the PC: Blender, games, and in-app demos.
 
-1. **3D Rotate** — tilt/rotate the phone to spin a Three.js model
-2. **Timeline Scrub** — tilt to move a video playhead
+Desktop maps orientation to a virtual pad (ViGEm when available, otherwise mouse look + arrow keys).
 
 ## Quick start
 
@@ -16,35 +15,39 @@ pnpm install
 pnpm dev
 ```
 
-1. Desktop window opens with a QR code and pairing code.
-2. On the same Wi‑Fi, open the phone URL (scan QR or type it).
-3. Tap **Enable Sensors**, then **Calibrate**.
-4. Tilt the phone — the active demo responds.
+1. Electron opens with QR + pairing code.
+2. Phone on same Wi‑Fi: scan QR (Safari) **or** native Android app + cleartext WS.
+3. On desktop pick **Game Steer** / **3D Orbit** / **Blender View**, then **Arm OS control**.
+4. Focus Blender or a game and tilt. Hotkey: `Ctrl+Shift+G` arm/disarm.
+
+### Safari (iOS)
+
+- Use the **HTTPS** QR (`:47831`) and trust the cert warning.
+- Tap **Enable sensors** and allow Motion & Orientation.
+
+### Android app
+
+```bash
+pnpm --filter @gesturedock/phone cap:android
+```
+
+Requires Android Studio. Native apps connect via cleartext `ws://LAN:47832/bridge` (shown in the pairing panel).
+
+### ViGEm (real Xbox pad)
+
+ViGEmBus is recommended (already installable via `winget install ViGEm.ViGEmBus`).  
+Native Node bindings (`vigemclient`) need **VS C++ Build Tools**, then:
+
+```bash
+pnpm --filter @gesturedock/desktop exec electron-rebuild -f -w vigemclient
+```
+
+Until then, armed mode uses **mouse + arrow keys** so control still works outside GestureDock.
 
 ## Workspace
 
 | Path | Role |
 |------|------|
-| `apps/desktop` | Electron host, WebSocket server, demos |
-| `apps/phone` | Mobile controller (DeviceOrientation) |
-| `packages/protocol` | Shared message types + mapping profiles |
-
-## Requirements
-
-- Node 20+
-- Phone and laptop on the same Wi‑Fi
-- Phone must open the **HTTPS** QR URL from the desktop (iOS Safari blocks sensors on plain HTTP)
-
-## Try the loop
-
-1. `pnpm install` then `pnpm dev`
-2. Electron opens with a QR + 4-character code (HTTPS bridge on port `47831`)
-3. Scan QR on your phone → trust the self-signed cert warning → **Connect** → **Enable sensors** → allow Motion & Orientation
-4. Tilt to rotate the 3D model; switch to **Timeline Scrub** in the desktop top bar
-
-### iOS Safari notes
-
-- Sensors only work in a secure context (`https://` or `localhost`)
-- First visit shows “This Connection Is Not Private” — use **Show Details → visit this website**
-- Then Safari should prompt for motion permission when you tap **Enable sensors**
-- Angle readouts on the phone should start changing when you tilt
+| `apps/desktop` | Electron host, bridge, OS controller |
+| `apps/phone` | Capacitor + Vite controller UI |
+| `packages/protocol` | Shared motion protocol + profiles |

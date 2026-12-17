@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import type { DesktopSnapshot } from "../shared/types";
+import type { ControllerStatusView, DesktopSnapshot } from "../shared/types";
+import { ControllerPanel } from "./components/ControllerPanel";
 import { PairingPanel } from "./components/PairingPanel";
 import { RotateDemo } from "./demos/RotateDemo";
 import { TimelineDemo } from "./demos/TimelineDemo";
@@ -7,21 +8,29 @@ import { useMotionMapped } from "./motion/useMotionMapped";
 
 export function App() {
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
+  const [controller, setController] = useState<ControllerStatusView | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
 
   useEffect(() => {
-    void window.gesturedock.getBootstrap().then(setSnapshot);
+    void window.gesturedock.getBootstrap().then((boot) => {
+      setSnapshot(boot);
+      setController(boot.controller);
+    });
     const offSnap = window.gesturedock.onSnapshot(setSnapshot);
+    const offCtrl = window.gesturedock.onController(setController);
     const offLog = window.gesturedock.onLog((line) => {
-      setLogs((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 8));
+      setLogs((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 10));
     });
     return () => {
       offSnap();
+      offCtrl();
       offLog();
     };
   }, []);
 
-  const profileId = snapshot?.profileId ?? "demo-3d-rotate";
+  const profileId = snapshot?.profileId ?? "ctrl-game-steer";
+  const active = snapshot?.profiles.find((p) => p.id === profileId);
+  const isController = active?.category === "controller";
   const { mapped, raw } = useMotionMapped(profileId);
 
   const rotation = useMemo(
@@ -36,39 +45,77 @@ export function App() {
   const timelineRate = mapped["timeline.rate"] ?? 0;
   const timelineFine = mapped["timeline.fine"] ?? 0;
 
+  const controllerProfiles = (snapshot?.profiles ?? []).filter((p) => p.category === "controller");
+  const demoProfiles = (snapshot?.profiles ?? []).filter((p) => p.category === "demo");
+
   return (
     <div className="shell">
       <header className="topbar">
         <div>
           <div className="brand">GestureDock</div>
-          <p className="tagline">Phone sensors → desktop actions</p>
-        </div>
-        <div className="demo-switch">
-          {(snapshot?.profiles ?? []).map((profile) => (
-            <button
-              key={profile.id}
-              type="button"
-              className={profile.id === profileId ? "active" : ""}
-              onClick={() => void window.gesturedock.setProfile(profile.id)}
-            >
-              {profile.name}
-            </button>
-          ))}
+          <p className="tagline">Phone → 3D controller for Blender, games, and more</p>
         </div>
       </header>
+
+      <div className="profile-rows">
+        <div className="profile-row">
+          <span className="row-label">Controller</span>
+          <div className="demo-switch">
+            {controllerProfiles.map((profile) => (
+              <button
+                key={profile.id}
+                type="button"
+                className={profile.id === profileId ? "active" : ""}
+                onClick={() => void window.gesturedock.setProfile(profile.id)}
+              >
+                {profile.name}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="profile-row">
+          <span className="row-label">Demos</span>
+          <div className="demo-switch">
+            {demoProfiles.map((profile) => (
+              <button
+                key={profile.id}
+                type="button"
+                className={profile.id === profileId ? "active" : ""}
+                onClick={() => void window.gesturedock.setProfile(profile.id)}
+              >
+                {profile.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
 
       <main className="layout">
         <section className="demo-panel">
           <div className="demo-header">
-            <h1>{snapshot?.profiles.find((p) => p.id === profileId)?.name ?? "Demo"}</h1>
-            <p className="muted">
-              {snapshot?.profiles.find((p) => p.id === profileId)?.description ??
-                "Connect a phone to begin."}
-            </p>
+            <h1>{active?.name ?? "Controller"}</h1>
+            <p className="muted">{active?.description ?? "Connect a phone to begin."}</p>
           </div>
 
           <div className="demo-body">
-            {profileId === "demo-timeline" ? (
+            {isController ? (
+              <div className="controller-stage">
+                <p>
+                  {controller?.armed
+                    ? "Armed — tilt your phone to drive the focused Windows app."
+                    : "Select Arm OS control to send motion outside GestureDock."}
+                </p>
+                <ul>
+                  <li>
+                    <strong>Game Steer</strong> — left stick / arrow keys for racing &amp; tilt games
+                  </li>
+                  <li>
+                    <strong>3D Orbit / Blender View</strong> — right stick / mouse look for orbit
+                  </li>
+                  <li>Focus Blender or your game, then arm. Ctrl+Shift+G toggles arm.</li>
+                </ul>
+              </div>
+            ) : profileId === "demo-timeline" ? (
               <TimelineDemo rate={timelineRate} fine={timelineFine} />
             ) : (
               <RotateDemo rotation={rotation} />
@@ -85,17 +132,25 @@ export function App() {
               </strong>
             </div>
             <div>
-              <span>mapped</span>
+              <span>{isController ? "pad L / R" : "mapped"}</span>
               <strong>
-                {profileId === "demo-timeline"
-                  ? `rate ${timelineRate.toFixed(2)} · fine ${timelineFine.toFixed(2)}`
-                  : `x ${rotation.x.toFixed(2)} · y ${rotation.y.toFixed(2)} · z ${rotation.z.toFixed(2)}`}
+                {isController && controller
+                  ? `L ${controller.axes.leftX.toFixed(2)},${controller.axes.leftY.toFixed(2)} · R ${controller.axes.rightX.toFixed(2)},${controller.axes.rightY.toFixed(2)}`
+                  : profileId === "demo-timeline"
+                    ? `rate ${timelineRate.toFixed(2)} · fine ${timelineFine.toFixed(2)}`
+                    : `x ${rotation.x.toFixed(2)} · y ${rotation.y.toFixed(2)} · z ${rotation.z.toFixed(2)}`}
               </strong>
             </div>
           </div>
         </section>
 
         <div className="side">
+          <ControllerPanel
+            status={controller}
+            isControllerProfile={!!isController}
+            onArm={(armed) => void window.gesturedock.setArmed(armed)}
+            onSensitivity={(value) => void window.gesturedock.setSensitivity(value)}
+          />
           <PairingPanel
             snapshot={snapshot}
             onRotateCode={() => void window.gesturedock.rotateCode()}

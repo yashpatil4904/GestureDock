@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { PadButtons, PhoneControlMode } from "@gesturedock/protocol";
 import { PhoneBridge, readQueryParams, type BridgeState } from "./bridge";
+import { GamepadMode } from "./controller/GamepadMode";
+import { GyroMode } from "./controller/GyroMode";
+import { emptyButtons } from "./controller/types";
+import { WheelMode } from "./controller/WheelMode";
+import { isNativeApp, prepareNativeShell, setKeepAwake } from "./native";
 import {
   isSensorSecureContext,
   requestOrientationPermission,
   subscribeOrientation,
 } from "./sensors";
 
-const MOTION_HZ = 45;
-const MIN_INTERVAL_MS = 1000 / MOTION_HZ;
+const PAD_HZ = 50;
+const MIN_INTERVAL_MS = 1000 / PAD_HZ;
 
 export function App() {
   const initial = useMemo(() => readQueryParams(), []);
@@ -17,97 +23,148 @@ export function App() {
   const [detail, setDetail] = useState("");
   const [sensorsOn, setSensorsOn] = useState(false);
   const [angles, setAngles] = useState({ alpha: 0, beta: 0, gamma: 0 });
-  const [profileName, setProfileName] = useState("—");
+  const [mode, setMode] = useState<PhoneControlMode>("gamepad");
+  const [showSettings, setShowSettings] = useState(false);
+  const [left, setLeft] = useState({ x: 0, y: 0 });
+  const [right, setRight] = useState({ x: 0, y: 0 });
+  const [wheel, setWheel] = useState(0);
+  const [leftTrigger, setLeftTrigger] = useState(0);
+  const [rightTrigger, setRightTrigger] = useState(0);
+  const [buttons, setButtons] = useState<PadButtons>(emptyButtons);
 
   const bridgeRef = useRef<PhoneBridge | null>(null);
   const latestAngles = useRef(angles);
   const lastSentAt = useRef(0);
   const zeroRef = useRef<{ alpha: number; beta: number; gamma: number } | null>(null);
+  const stateRef = useRef({
+    mode,
+    left,
+    right,
+    wheel,
+    leftTrigger,
+    rightTrigger,
+    buttons,
+  });
+
+  stateRef.current = { mode, left, right, wheel, leftTrigger, rightTrigger, buttons };
+  const linked = bridgeState === "linked";
 
   useEffect(() => {
+    void prepareNativeShell();
+    document.documentElement.classList.add("landscape-app");
     const bridge = new PhoneBridge({
       onState: (state, message) => {
         setBridgeState(state);
         if (message) setDetail(message);
-        if (state === "linked") setDetail("Linked to desktop");
+        if (state === "linked") {
+          setDetail("");
+          setShowSettings(false);
+          void (async () => {
+            const permission = await requestOrientationPermission();
+            if (permission === "granted" || permission === "prompt") {
+              zeroRef.current = null;
+              setSensorsOn(true);
+              await setKeepAwake(true);
+            }
+          })();
+        }
       },
-      onMessage: (message) => {
-        if (message.type === "hello_ack" && message.ok) {
-          const match = message.profiles?.find((p) => p.id === message.profileId);
-          setProfileName(match?.name ?? message.profileId ?? "—");
-        }
-        if (message.type === "status") {
-          setProfileName(message.profileId);
-        }
-        if (message.type === "profile_select") {
-          setProfileName(message.profileId);
-        }
-      },
+      onMessage: () => undefined,
     });
     bridgeRef.current = bridge;
-    return () => bridge.disconnect();
-  }, []);
+
+    if (initial.code) {
+      bridge.connect(initial.ws, initial.code);
+    }
+
+    return () => {
+      document.documentElement.classList.remove("landscape-app");
+      bridge.disconnect();
+      void setKeepAwake(false);
+    };
+  }, [initial.code, initial.ws]);
 
   useEffect(() => {
     if (!sensorsOn) return;
-
-    const unsubscribe = subscribeOrientation((sample) => {
+    return subscribeOrientation((sample) => {
       latestAngles.current = sample;
       setAngles(sample);
+      if (!zeroRef.current) zeroRef.current = { ...sample };
+    });
+  }, [sensorsOn]);
 
-      if (!zeroRef.current) {
-        zeroRef.current = { ...sample };
-        bridgeRef.current?.send({ type: "calibrate", ...sample });
-        setDetail("Auto-calibrated — current pose is neutral");
-      }
+  useEffect(() => {
+    if (!linked) return;
 
+    const id = window.setInterval(() => {
       const now = performance.now();
       if (now - lastSentAt.current < MIN_INTERVAL_MS) return;
       lastSentAt.current = now;
 
-      const zero = zeroRef.current;
-      const relative = {
-        alpha: shortest(sample.alpha - zero.alpha),
-        beta: sample.beta - zero.beta,
-        gamma: sample.gamma - zero.gamma,
-      };
+      const s = stateRef.current;
+      let leftX = s.left.x;
+      let leftY = s.left.y;
+      let rightX = s.right.x;
+      let rightY = s.right.y;
+      const wheelVal = s.wheel;
+
+      if (s.mode === "gyro" || s.mode === "gamepad") {
+        const zero = zeroRef.current ?? latestAngles.current;
+        const relG = clamp(latestAngles.current.gamma - zero.gamma, -45, 45) / 45;
+        const relB = clamp(latestAngles.current.beta - zero.beta, -35, 35) / 35;
+        if (s.mode === "gyro") {
+          leftX = relG;
+          rightX = relG * 0.85;
+          rightY = -relB;
+        } else if (Math.hypot(rightX, rightY) < 0.15 && sensorsOn) {
+          rightX = relG * 0.7;
+          rightY = -relB * 0.7;
+        }
+      }
+
+      if (s.mode === "wheel") {
+        leftX = wheelVal;
+        leftY = 0;
+        rightX = 0;
+        rightY = 0;
+      }
 
       bridgeRef.current?.send({
-        type: "motion",
+        type: "pad_state",
         t: Date.now(),
-        alpha: relative.alpha,
-        beta: relative.beta,
-        gamma: relative.gamma,
+        mode: s.mode,
+        leftX,
+        leftY,
+        rightX,
+        rightY,
+        leftTrigger: s.leftTrigger,
+        rightTrigger: s.rightTrigger,
+        wheel: wheelVal,
+        buttons: s.buttons,
       });
-    });
+    }, MIN_INTERVAL_MS);
 
-    return unsubscribe;
-  }, [sensorsOn]);
+    return () => window.clearInterval(id);
+  }, [linked, sensorsOn]);
 
   async function enableSensors() {
     const permission = await requestOrientationPermission();
     if (permission === "insecure") {
-      setDetail(
-        "iOS Safari needs HTTPS. Open the https:// QR URL from the desktop app (not plain http), tap through the certificate warning, then try again.",
-      );
+      setDetail("Need HTTPS QR from desktop (iOS Safari).");
       return;
     }
-    if (permission === "denied") {
-      setDetail("Sensor permission denied — allow Motion & Orientation Access when Safari asks");
-      return;
-    }
-    if (permission === "unsupported") {
-      setDetail("Device orientation is not available in this browser");
+    if (permission === "denied" || permission === "unsupported") {
+      setDetail("Sensor permission blocked");
       return;
     }
     zeroRef.current = null;
     setSensorsOn(true);
-    setDetail("Sensors enabled — auto-calibrating on next reading");
+    await setKeepAwake(true);
   }
 
   function connect() {
     if (!code.trim()) {
-      setDetail("Enter the pairing code from your desktop");
+      setDetail("Enter pairing code");
       return;
     }
     bridgeRef.current?.connect(wsHost, code);
@@ -115,102 +172,161 @@ export function App() {
 
   function calibrate() {
     zeroRef.current = { ...latestAngles.current };
-    bridgeRef.current?.send({
-      type: "calibrate",
-      ...latestAngles.current,
-    });
-    setDetail("Calibrated — current pose is neutral");
   }
 
-  const statusDot =
-    bridgeState === "linked" ? "ok" : bridgeState === "connecting" ? "warn" : bridgeState === "error" ? "err" : "";
+  function setButton(key: keyof PadButtons, down: boolean) {
+    setButtons((prev) => ({ ...prev, [key]: down }));
+  }
+
+  const zero = zeroRef.current ?? angles;
+  const steer = clamp(angles.gamma - zero.gamma, -45, 45) / 45;
+  const lookY = clamp(angles.beta - zero.beta, -35, 35) / 35;
+
+  // Full-screen pair gate until linked
+  if (!linked) {
+    return (
+      <div className="pair-screen">
+        <div className="pair-card">
+          <div className="brand-mini">GestureDock</div>
+          <h1>Connect controller</h1>
+          {!isSensorSecureContext() ? (
+            <p className="warn">Open via desktop HTTPS QR for iOS sensors.</p>
+          ) : null}
+          <label>
+            Code
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="ABCD"
+              autoCapitalize="characters"
+            />
+          </label>
+          <label>
+            Desktop address
+            <input
+              value={wsHost}
+              onChange={(e) => setWsHost(e.target.value)}
+              placeholder="auto from QR"
+            />
+          </label>
+          <div className="pair-actions">
+            <button type="button" className="primary" onClick={connect}>
+              {bridgeState === "connecting" ? "Connecting…" : "Connect"}
+            </button>
+            <button type="button" className="secondary" onClick={enableSensors}>
+              Enable gyro
+            </button>
+          </div>
+          {detail ? <p className="hint">{detail}</p> : null}
+          <p className="hint">
+            Then rotate to landscape. Arm OS control on the PC.
+            {isNativeApp() ? " Native WS port 47832." : null}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="app">
-      <div className="brand">GestureDock</div>
-      <h1>Phone controller</h1>
-      <p className="lede">
-        Pair with your laptop, enable sensors, then tilt to drive the active desktop demo.
-        {!isSensorSecureContext() ? (
-          <>
-            {" "}
-            <strong style={{ color: "#ffb4b4" }}>
-              This page is not HTTPS — iOS sensors will not work. Use the desktop QR (https).
-            </strong>
-          </>
+    <div className="fullscreen-controller">
+      <div className="hud">
+        <div className="mode-tabs">
+          {(
+            [
+              ["gamepad", "Gamepad"],
+              ["wheel", "Wheel"],
+              ["gyro", "Gyro"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={mode === id ? "active" : ""}
+              onClick={() => setMode(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="hud-gear" onClick={() => setShowSettings(true)}>
+          ⚙
+        </button>
+        <span className="hud-live">LIVE</span>
+      </div>
+
+      <div className="controller-fill">
+        {mode === "gamepad" ? (
+          <GamepadMode
+            left={left}
+            right={right}
+            buttons={buttons}
+            leftTrigger={leftTrigger}
+            rightTrigger={rightTrigger}
+            onLeft={(x, y) => setLeft({ x, y })}
+            onRight={(x, y) => setRight({ x, y })}
+            onButton={setButton}
+            onTrigger={(side, value) =>
+              side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
+            }
+          />
         ) : null}
-      </p>
-
-      <div className="card status">
-        <div className="pill">
-          <span className={`dot ${statusDot}`} />
-          {bridgeState}
-        </div>
-        <div className="hint">Profile: {profileName}</div>
+        {mode === "wheel" ? (
+          <WheelMode
+            wheel={wheel}
+            leftTrigger={leftTrigger}
+            rightTrigger={rightTrigger}
+            onWheel={setWheel}
+            onTrigger={(side, value) =>
+              side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
+            }
+          />
+        ) : null}
+        {mode === "gyro" ? (
+          <GyroMode
+            angles={angles}
+            steer={steer}
+            lookX={steer}
+            lookY={-lookY}
+            buttons={buttons}
+            onButton={setButton}
+            onCalibrate={calibrate}
+          />
+        ) : null}
       </div>
 
-      <div className="card">
-        <label htmlFor="code">Pairing code</label>
-        <input
-          id="code"
-          value={code}
-          onChange={(e) => setCode(e.target.value.toUpperCase())}
-          placeholder="ABCD"
-          autoCapitalize="characters"
-          autoCorrect="off"
-          spellCheck={false}
-        />
-        <div style={{ height: 12 }} />
-        <label htmlFor="ws">Desktop address (optional)</label>
-        <input
-          id="ws"
-          value={wsHost}
-          onChange={(e) => setWsHost(e.target.value)}
-          placeholder="leave blank if opened via desktop QR"
-          style={{ letterSpacing: "0.02em", textTransform: "none", fontSize: "0.95rem" }}
-        />
-        <div style={{ height: 14 }} />
-        <button type="button" onClick={connect} disabled={bridgeState === "connecting"}>
-          {bridgeState === "linked" ? "Reconnect" : "Connect"}
-        </button>
-      </div>
-
-      <div className="actions">
-        <button type="button" className="secondary" onClick={enableSensors}>
-          Enable sensors
-        </button>
-        <button type="button" className="secondary" onClick={calibrate} disabled={!sensorsOn}>
-          Calibrate
-        </button>
-      </div>
-
-      <div className="card metrics">
-        <div className="metric">
-          <span>α</span>
-          <strong>{angles.alpha.toFixed(1)}°</strong>
+      {showSettings ? (
+        <div className="settings-overlay" onClick={() => setShowSettings(false)}>
+          <div className="settings-sheet" onClick={(e) => e.stopPropagation()}>
+            <h2>Session</h2>
+            <p className="hint">{detail || "Connected to desktop"}</p>
+            <div className="pair-actions">
+              <button type="button" className="secondary" onClick={enableSensors}>
+                Enable gyro
+              </button>
+              <button type="button" className="secondary" onClick={calibrate}>
+                Zero gyro
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  bridgeRef.current?.disconnect();
+                  setShowSettings(false);
+                }}
+              >
+                Disconnect
+              </button>
+              <button type="button" className="primary" onClick={() => setShowSettings(false)}>
+                Back to controller
+              </button>
+            </div>
+          </div>
         </div>
-        <div className="metric">
-          <span>β</span>
-          <strong>{angles.beta.toFixed(1)}°</strong>
-        </div>
-        <div className="metric">
-          <span>γ</span>
-          <strong>{angles.gamma.toFixed(1)}°</strong>
-        </div>
-      </div>
-
-      {detail ? <p className="hint">{detail}</p> : null}
-      <p className="hint">
-        Tip: keep the phone in landscape or portrait consistently after calibrating. Same Wi‑Fi as the
-        laptop is required for this MVP.
-      </p>
+      ) : null}
     </div>
   );
 }
 
-function shortest(delta: number): number {
-  let d = delta;
-  while (d > 180) d -= 360;
-  while (d < -180) d += 360;
-  return d;
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
 }

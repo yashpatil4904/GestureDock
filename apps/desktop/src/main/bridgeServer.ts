@@ -1,8 +1,15 @@
-import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { createServer, type Server as HttpsServer } from "node:https";
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   BRIDGE_WS_PATH,
+  CLEARTEXT_BRIDGE_PORT,
   DEFAULT_BRIDGE_PORT,
   PROFILES,
   PROTOCOL_VERSION,
@@ -16,6 +23,7 @@ import type { TlsMaterial } from "./certs";
 
 export interface BridgeSnapshot {
   port: number;
+  cleartextPort: number;
   code: string;
   profileId: string;
   linked: boolean;
@@ -24,6 +32,7 @@ export interface BridgeSnapshot {
 
 export interface BridgeServerHandlers {
   onMotion: (motion: MotionMessage) => void;
+  onPadState?: (pad: import("@gesturedock/protocol").PadStateMessage) => void;
   onSnapshot: (snapshot: BridgeSnapshot) => void;
   onLog?: (line: string) => void;
 }
@@ -36,12 +45,15 @@ interface ClientState {
 const PHONE_VITE_PORT = 5174;
 
 export class BridgeServer {
-  private httpServer: HttpsServer | null = null;
-  private wss: WebSocketServer | null = null;
+  private httpsServer: HttpsServer | null = null;
+  private cleartextServer: HttpServer | null = null;
+  private wssSecure: WebSocketServer | null = null;
+  private wssClear: WebSocketServer | null = null;
   private code = generatePairingCode();
-  private profileId = PROFILES[0]?.id ?? "demo-3d-rotate";
+  private profileId = PROFILES[0]?.id ?? "ctrl-game-steer";
   private clients = new Map<WebSocket, ClientState>();
   private port = DEFAULT_BRIDGE_PORT;
+  private cleartextPort = CLEARTEXT_BRIDGE_PORT;
   private handlers: BridgeServerHandlers;
   private tls: TlsMaterial;
 
@@ -54,6 +66,7 @@ export class BridgeServer {
     const paired = [...this.clients.values()].filter((c) => c.paired).length;
     return {
       port: this.port,
+      cleartextPort: this.cleartextPort,
       code: this.code,
       profileId: this.profileId,
       linked: paired > 0,
@@ -62,10 +75,12 @@ export class BridgeServer {
   }
 
   async start(port = DEFAULT_BRIDGE_PORT): Promise<BridgeSnapshot> {
-    if (this.httpServer) return this.snapshot;
+    if (this.httpsServer) return this.snapshot;
 
     this.port = port;
-    this.httpServer = createServer({ key: this.tls.key, cert: this.tls.cert }, (req, res) => {
+    this.cleartextPort = CLEARTEXT_BRIDGE_PORT;
+
+    this.httpsServer = createHttpsServer({ key: this.tls.key, cert: this.tls.cert }, (req, res) => {
       if (req.url?.startsWith("/health")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: true, https: true, ...this.snapshot }));
@@ -74,9 +89,40 @@ export class BridgeServer {
       proxyToPhoneUi(req, res, this.handlers.onLog);
     });
 
-    this.wss = new WebSocketServer({ server: this.httpServer, path: BRIDGE_WS_PATH });
+    this.cleartextServer = createHttpServer((req, res) => {
+      if (req.url?.startsWith("/health")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, https: false, ...this.snapshot }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      res.end("GestureDock cleartext bridge for native apps. Connect WebSocket to /bridge");
+    });
 
-    this.wss.on("connection", (socket) => {
+    this.wssSecure = new WebSocketServer({ server: this.httpsServer, path: BRIDGE_WS_PATH });
+    this.wssClear = new WebSocketServer({ server: this.cleartextServer, path: BRIDGE_WS_PATH });
+    this.bindSocketServer(this.wssSecure);
+    this.bindSocketServer(this.wssClear);
+
+    await new Promise<void>((resolve, reject) => {
+      this.httpsServer!.once("error", reject);
+      this.httpsServer!.listen(port, "0.0.0.0", () => resolve());
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      this.cleartextServer!.once("error", reject);
+      this.cleartextServer!.listen(this.cleartextPort, "0.0.0.0", () => resolve());
+    });
+
+    this.emitSnapshot();
+    this.handlers.onLog?.(
+      `HTTPS :${port} + cleartext WS :${this.cleartextPort} (path ${BRIDGE_WS_PATH})`,
+    );
+    return this.snapshot;
+  }
+
+  private bindSocketServer(wss: WebSocketServer): void {
+    wss.on("connection", (socket) => {
       this.clients.set(socket, { deviceId: "", paired: false });
       this.handlers.onLog?.("Phone socket connected — waiting for hello");
 
@@ -93,15 +139,6 @@ export class BridgeServer {
         this.broadcastStatus();
       });
     });
-
-    await new Promise<void>((resolve, reject) => {
-      this.httpServer!.once("error", reject);
-      this.httpServer!.listen(port, "0.0.0.0", () => resolve());
-    });
-
-    this.emitSnapshot();
-    this.handlers.onLog?.(`HTTPS bridge listening on 0.0.0.0:${port} (WS ${BRIDGE_WS_PATH})`);
-    return this.snapshot;
   }
 
   async stop(): Promise<void> {
@@ -110,21 +147,32 @@ export class BridgeServer {
     }
     this.clients.clear();
 
-    await new Promise<void>((resolve) => {
-      this.wss?.close(() => resolve());
-      if (!this.wss) resolve();
-    });
+    await Promise.all([
+      new Promise<void>((resolve) => {
+        this.wssSecure?.close(() => resolve());
+        if (!this.wssSecure) resolve();
+      }),
+      new Promise<void>((resolve) => {
+        this.wssClear?.close(() => resolve());
+        if (!this.wssClear) resolve();
+      }),
+    ]);
 
-    await new Promise<void>((resolve, reject) => {
-      if (!this.httpServer) {
-        resolve();
-        return;
-      }
-      this.httpServer.close((err) => (err ? reject(err) : resolve()));
-    });
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        if (!this.httpsServer) return resolve();
+        this.httpsServer.close((err) => (err ? reject(err) : resolve()));
+      }),
+      new Promise<void>((resolve, reject) => {
+        if (!this.cleartextServer) return resolve();
+        this.cleartextServer.close((err) => (err ? reject(err) : resolve()));
+      }),
+    ]);
 
-    this.httpServer = null;
-    this.wss = null;
+    this.httpsServer = null;
+    this.cleartextServer = null;
+    this.wssSecure = null;
+    this.wssClear = null;
   }
 
   rotateCode(): BridgeSnapshot {
@@ -184,7 +232,7 @@ export class BridgeServer {
         type: "hello_ack",
         ok: true,
         profileId: this.profileId,
-        profiles: PROFILES.map(({ id, name }) => ({ id, name })),
+        profiles: PROFILES.map(({ id, name, category }) => ({ id, name, category })),
       });
       this.handlers.onLog?.(`Paired device ${message.deviceId.slice(0, 8)}…`);
       this.emitSnapshot();
@@ -203,6 +251,11 @@ export class BridgeServer {
 
     if (message.type === "motion") {
       this.handlers.onMotion(message);
+      return;
+    }
+
+    if (message.type === "pad_state") {
+      this.handlers.onPadState?.(message);
       return;
     }
 

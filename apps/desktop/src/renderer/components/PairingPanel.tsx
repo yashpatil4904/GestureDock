@@ -63,14 +63,18 @@ export function PairingPanel({ snapshot, onRotateCode }: PairingPanelProps) {
 
       <div className="meta-block">
         <div>
-          <span>LAN</span>
+          <span>LAN HTTPS</span>
           <code>
             {snapshot.lanIp}:{snapshot.port}
           </code>
         </div>
         <div>
-          <span>Phone URL</span>
+          <span>Safari / PWA URL</span>
           <code className="url">{snapshot.phoneUrl}</code>
+        </div>
+        <div>
+          <span>Native app WebSocket</span>
+          <code className="url">{snapshot.nativeWsUrl}</code>
         </div>
       </div>
 

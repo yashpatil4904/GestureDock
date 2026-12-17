@@ -50,6 +50,27 @@ button {
   gap: 16px;
 }
 
+.profile-rows {
+  display: grid;
+  gap: 8px;
+}
+
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.row-label {
+  width: 88px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 650;
+}
+
 .brand {
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -382,6 +403,141 @@ button.ghost {
   grid-column: 1 / -1;
   color: var(--muted);
   font-size: 0.82rem;
+}
+
+.controller-stage {
+  height: 100%;
+  min-height: 360px;
+  border-radius: 16px;
+  border: 1px solid var(--stroke);
+  background:
+    radial-gradient(600px 280px at 20% 20%, rgba(61, 214, 198, 0.12), transparent),
+    #0a1524;
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+}
+
+.controller-stage p {
+  margin: 0;
+  font-size: 1.15rem;
+  max-width: 40rem;
+  line-height: 1.4;
+}
+
+.controller-stage ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.controller-panel .warn-line {
+  color: #ffb4b4;
+  font-size: 0.85rem;
+}
+
+.sticks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.stick-viz {
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.stick-viz svg {
+  width: 100%;
+  aspect-ratio: 1;
+  background: rgba(0, 0, 0, 0.28);
+  border-radius: 14px;
+}
+
+.stick-ring {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 2;
+}
+
+.stick-cross {
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1;
+}
+
+.stick-knob {
+  fill: var(--accent);
+}
+
+.trigger-bars {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.trigger-bars > div {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.trigger-bars .bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.trigger-bars .bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-2), var(--accent));
+}
+
+.sens-label {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.controller-panel input[type="range"] {
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+button.arm {
+  width: 100%;
+  border-radius: 12px;
+  padding: 12px;
+  font-weight: 700;
+  background: linear-gradient(180deg, #6af0df, var(--accent));
+  color: #041512;
+}
+
+button.arm.danger {
+  background: linear-gradient(180deg, #ff8f8f, #e25555);
+  color: #1a0505;
+}
+
+button.arm:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hint-mini {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.4;
 }
 
 @media (max-width: 1100px) {

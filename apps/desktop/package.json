@@ -11,14 +11,17 @@
   },
   "dependencies": {
     "@gesturedock/protocol": "workspace:*",
+    "koffi": "^3.5.0",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "selfsigned": "^5.5.0",
     "three": "^0.174.0",
+    "vigemclient": "^1.5.3",
     "ws": "^8.18.1"
   },
   "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
     "@types/node": "^26.6.12",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.0.10",

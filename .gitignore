@@ -9,3 +9,9 @@ Thumbs.db
 .vite
 .tsbuildinfo
 apps/desktop/resources/phone
+apps/phone/android/.gradle
+apps/phone/android/app/build
+apps/phone/android/build
+apps/phone/android/local.properties
+apps/phone/android/captures
+apps/phone/ios/App/Pods

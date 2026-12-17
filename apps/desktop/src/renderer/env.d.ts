@@ -1,11 +1,17 @@
-import type { DesktopSnapshot, MotionMessage } from "../shared/types";
+import type { ControllerStatusView, DesktopSnapshot, MotionMessage } from "../shared/types";
 
 export interface GestureDockApi {
-  getBootstrap: () => Promise<DesktopSnapshot>;
+  getBootstrap: () => Promise<DesktopSnapshot & { controller: ControllerStatusView }>;
   rotateCode: () => Promise<DesktopSnapshot | null>;
-  setProfile: (profileId: string) => Promise<DesktopSnapshot | null>;
+  setProfile: (
+    profileId: string,
+  ) => Promise<{ snapshot: DesktopSnapshot; controller: ControllerStatusView } | null>;
+  setArmed: (armed: boolean) => Promise<ControllerStatusView>;
+  setSensitivity: (value: number) => Promise<ControllerStatusView>;
+  getController: () => Promise<ControllerStatusView>;
   onMotion: (handler: (motion: MotionMessage) => void) => () => void;
   onSnapshot: (handler: (snapshot: DesktopSnapshot) => void) => () => void;
+  onController: (handler: (status: ControllerStatusView) => void) => () => void;
   onLog: (handler: (line: string) => void) => () => void;
 }
 

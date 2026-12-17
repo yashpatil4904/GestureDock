@@ -1,5 +1,6 @@
 import {
   BRIDGE_WS_PATH,
+  CLEARTEXT_BRIDGE_PORT,
   DEFAULT_BRIDGE_PORT,
   PROTOCOL_VERSION,
   decodeMessage,
@@ -7,6 +8,7 @@ import {
   type ProtocolMessage,
 } from "@gesturedock/protocol";
 import { getDeviceId } from "./deviceId";
+import { isNativeApp } from "./native";
 
 export type BridgeState = "idle" | "connecting" | "linked" | "error";
 
@@ -95,15 +97,19 @@ function withBridgePath(url: string): string {
 }
 
 function defaultWsUrl(): string {
+  const hostname = window.location.hostname || "127.0.0.1";
+  // Native Capacitor apps use cleartext WS (no self-signed cert fight).
+  if (isNativeApp()) {
+    return withBridgePath(`ws://${hostname}:${CLEARTEXT_BRIDGE_PORT}`);
+  }
   const host = window.location.host || `127.0.0.1:${DEFAULT_BRIDGE_PORT}`;
   if (window.location.protocol === "https:") {
-    // Prefer same-origin WSS when the phone UI is served by the HTTPS bridge.
     if (window.location.port === String(DEFAULT_BRIDGE_PORT) || !window.location.port) {
       return withBridgePath(`wss://${host}`);
     }
-    return withBridgePath(`wss://${window.location.hostname}:${DEFAULT_BRIDGE_PORT}`);
+    return withBridgePath(`wss://${hostname}:${DEFAULT_BRIDGE_PORT}`);
   }
-  return withBridgePath(`ws://${window.location.hostname || "127.0.0.1"}:${DEFAULT_BRIDGE_PORT}`);
+  return withBridgePath(`ws://${hostname}:${CLEARTEXT_BRIDGE_PORT}`);
 }
 
 function normalizeWsUrl(input: string): string {
