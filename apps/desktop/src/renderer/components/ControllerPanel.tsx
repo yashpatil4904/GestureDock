@@ -36,8 +36,8 @@ export function ControllerPanel({
         {status.outputMode === "blender-object"
           ? "Streaming object orientation to /orient — start the GestureDock Blender addon (no Arm needed)."
           : status.connected
-            ? "ViGEm virtual Xbox pad connected."
-            : "Gamepad fallback: mouse look + keys when armed."}
+            ? "ViGEm virtual Xbox pad connected — buttons + sticks feed games."
+            : "Gamepad fallback: mouse look + WASD/keys when armed."}
       </p>
 
       <div className="sticks">
@@ -59,6 +59,35 @@ export function ControllerPanel({
           </div>
         </div>
       </div>
+
+      {status.buttons ? (
+        <div className="pad-btn-row" aria-label="Button activity">
+          {(
+            [
+              ["A", status.buttons.a],
+              ["B", status.buttons.b],
+              ["X", status.buttons.x],
+              ["Y", status.buttons.y],
+              ["LB", status.buttons.lb],
+              ["RB", status.buttons.rb],
+              ["LT", status.axes.leftTrigger > 0.5],
+              ["RT", status.axes.rightTrigger > 0.5],
+              ["◀", status.buttons.dpadLeft],
+              ["▲", status.buttons.dpadUp],
+              ["▼", status.buttons.dpadDown],
+              ["▶", status.buttons.dpadRight],
+              ["Back", status.buttons.back],
+              ["Start", status.buttons.start],
+              ["LS", status.buttons.ls],
+              ["RS", status.buttons.rs],
+            ] as const
+          ).map(([label, on]) => (
+            <span key={label} className={`pad-btn-chip ${on ? "on" : ""}`}>
+              {label}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       <label className="sens-label" htmlFor="sens">
         Sensitivity {status.sensitivity.toFixed(2)}
@@ -90,7 +119,7 @@ export function ControllerPanel({
             · Phone: <strong>{status.phoneMode}</strong>
           </>
         ) : null}{" "}
-        · Hotkey Ctrl+Shift+G · On phone use Gamepad / Wheel / Gyro Tilt in landscape.
+        · Switching phone to Gamepad auto-arms · Hotkey Ctrl+Shift+G · Test at gamepad-tester.com
       </p>
     </aside>
   );

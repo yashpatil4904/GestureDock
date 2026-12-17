@@ -175,9 +175,12 @@ app.whenReady().then(async () => {
   createWindow();
 
   if (padStatus.connected) {
-    pushLog("ViGEm virtual Xbox controller ready");
+    pushLog("ViGEm virtual Xbox controller ready — games should see an Xbox 360 pad");
   } else {
-    pushLog("ViGEm addon not built — armed mode uses mouse look + arrow keys (works outside GestureDock)");
+    pushLog(
+      padStatus.error ??
+        "ViGEm unavailable — armed mode uses mouse/keys fallback. Install ViGEmBus if missing.",
+    );
   }
 
   try {

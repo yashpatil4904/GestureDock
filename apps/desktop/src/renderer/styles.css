@@ -502,6 +502,30 @@ button.ghost {
   background: linear-gradient(90deg, var(--accent-2), var(--accent));
 }
 
+.pad-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.pad-btn-chip {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.pad-btn-chip.on {
+  color: #041512;
+  background: linear-gradient(180deg, #6af0df, var(--accent));
+  border-color: transparent;
+}
+
 .sens-label {
   display: block;
   font-size: 0.8rem;

@@ -10,15 +10,28 @@ export function HoldButton({ className = "", label, active, onChange }: HoldButt
     <button
       type="button"
       className={`hold-btn ${className} ${active ? "active" : ""}`}
+      aria-label={label}
+      tabIndex={-1}
+      onContextMenu={(e) => e.preventDefault()}
+      onSelect={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         e.preventDefault();
+        e.stopPropagation();
+        window.getSelection()?.removeAllRanges();
         e.currentTarget.setPointerCapture(e.pointerId);
         onChange(true);
       }}
-      onPointerUp={() => onChange(false)}
+      onPointerUp={(e) => {
+        e.preventDefault();
+        onChange(false);
+      }}
       onPointerCancel={() => onChange(false)}
+      onLostPointerCapture={() => onChange(false)}
     >
-      {label}
+      <span className="hold-btn-label" aria-hidden>
+        {label}
+      </span>
     </button>
   );
 }

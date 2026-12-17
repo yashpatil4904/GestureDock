@@ -32,7 +32,7 @@ export function GyroMode({
             }}
           />
         </div>
-        <p className="gyro-hint">Hold phone landscape · tilt to steer · tip to look</p>
+        <p className="gyro-hint">Tilt to steer · tip to look</p>
         <div className="gyro-readout">
           β {angles.beta.toFixed(0)}° · γ {angles.gamma.toFixed(0)}°
         </div>

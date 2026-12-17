@@ -90,6 +90,8 @@ export type StatusMessage = {
 export type PhoneControlMode = "gamepad" | "wheel" | "gyro" | "blender";
 
 export const BLENDER_NAV_PROFILE_ID = "ctrl-blender-nav";
+/** Desktop profile used when the phone is in Gamepad / Wheel / Gyro mode. */
+export const GAMEPAD_PROFILE_ID = "ctrl-game-steer";
 
 export function isBlenderNavProfile(id: string): boolean {
   return id === BLENDER_NAV_PROFILE_ID || id === "ctrl-blender-view";

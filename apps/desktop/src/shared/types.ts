@@ -30,12 +30,30 @@ export interface PadAxesView {
   rightTrigger: number;
 }
 
+export interface PadButtonsView {
+  a: boolean;
+  b: boolean;
+  x: boolean;
+  y: boolean;
+  lb: boolean;
+  rb: boolean;
+  ls: boolean;
+  rs: boolean;
+  start: boolean;
+  back: boolean;
+  dpadUp: boolean;
+  dpadDown: boolean;
+  dpadLeft: boolean;
+  dpadRight: boolean;
+}
+
 export interface ControllerStatusView {
   driverOk: boolean;
   connected: boolean;
   armed: boolean;
   error: string | null;
   axes: PadAxesView;
+  buttons: PadButtonsView;
   outputMode: "vigem" | "fallback-mouse-keys" | "blender-object" | "idle";
   sensitivity: number;
   profileId: string;

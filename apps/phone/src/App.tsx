@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BLENDER_NAV_PROFILE_ID,
+  GAMEPAD_PROFILE_ID,
   type PadButtons,
   type PhoneControlMode,
 } from "@gesturedock/protocol";
@@ -221,17 +222,13 @@ export function App() {
       let rightY = s.right.y;
       const wheelVal = s.wheel;
 
-      if (s.mode === "gyro" || s.mode === "gamepad") {
+      // Gyro mode: orientation drives sticks. Gamepad mode: touch only (real pad feel).
+      if (s.mode === "gyro") {
         const relG = clamp(rel.gamma, -45, 45) / 45;
         const relB = clamp(rel.beta, -35, 35) / 35;
-        if (s.mode === "gyro") {
-          leftX = relG;
-          rightX = relG * 0.85;
-          rightY = -relB;
-        } else if (Math.hypot(rightX, rightY) < 0.15 && sensorsOn && zero) {
-          rightX = relG * 0.7;
-          rightY = -relB * 0.7;
-        }
+        leftX = relG;
+        rightX = relG * 0.85;
+        rightY = -relB;
       }
 
       if (s.mode === "wheel") {
@@ -313,8 +310,18 @@ export function App() {
 
   function selectMode(next: PhoneControlMode) {
     setMode(next);
+    // Clear held controls when switching layouts
+    setLeft({ x: 0, y: 0 });
+    setRight({ x: 0, y: 0 });
+    setWheel(0);
+    setLeftTrigger(0);
+    setRightTrigger(0);
+    setButtons(emptyButtons());
     if (next === "blender") {
       bridgeRef.current?.send({ type: "profile_select", profileId: BLENDER_NAV_PROFILE_ID });
+    } else {
+      // Touch pad / gyro / wheel → virtual Xbox output on desktop
+      bridgeRef.current?.send({ type: "profile_select", profileId: GAMEPAD_PROFILE_ID });
     }
   }
 
@@ -391,35 +398,39 @@ export function App() {
     );
   }
 
-  return (
-    <div className="fullscreen-controller">
-      <div className="hud">
-        <div className="mode-tabs">
-          {(
-            [
-              ["blender", "Blender"],
-              ["gamepad", "Gamepad"],
-              ["wheel", "Wheel"],
-              ["gyro", "Gyro"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={mode === id ? "active" : ""}
-              onClick={() => selectMode(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <button type="button" className="hud-gear" onClick={() => setShowSettings(true)}>
-          ⚙
-        </button>
-        <span className="hud-live">LIVE</span>
-      </div>
+  const gamepadOnly = mode === "gamepad";
 
-      <div className="controller-fill">
+  return (
+    <div className={`fullscreen-controller ${gamepadOnly ? "gamepad-only" : ""}`}>
+      {!gamepadOnly ? (
+        <div className="hud">
+          <div className="mode-tabs">
+            {(
+              [
+                ["blender", "Blender"],
+                ["gamepad", "Gamepad"],
+                ["wheel", "Wheel"],
+                ["gyro", "Gyro"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={mode === id ? "active" : ""}
+                onClick={() => selectMode(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="hud-gear" onClick={() => setShowSettings(true)}>
+            ⚙
+          </button>
+          <span className="hud-live">LIVE</span>
+        </div>
+      ) : null}
+
+      <div className={`controller-fill ${gamepadOnly ? "fill-gamepad" : ""}`}>
         {mode === "blender" ? (
           <BlenderMode
             calibrated={calibrated}
@@ -442,6 +453,7 @@ export function App() {
             onTrigger={(side, value) =>
               side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
             }
+            onSelectMode={selectMode}
           />
         ) : null}
         {mode === "wheel" ? (

@@ -1,5 +1,6 @@
 import {
   BLENDER_NAV_PROFILE_ID,
+  DEFAULT_PAD_BUTTONS,
   getProfile,
   isBlenderNavProfile,
   isControllerProfile,
@@ -8,6 +9,7 @@ import {
   type MotionMessage,
   type PadButtons,
   type PadStateMessage,
+  type PhoneControlMode,
 } from "@gesturedock/protocol";
 import { BlenderNavInput } from "./blenderNav";
 import { OsInputFallback } from "./osInput";
@@ -21,6 +23,10 @@ export interface ControllerHostStatus extends VirtualPadStatus {
   blenderOrbiting: boolean;
 }
 
+function isTouchPadMode(mode: PhoneControlMode | null | undefined): boolean {
+  return mode === "gamepad" || mode === "wheel" || mode === "gyro";
+}
+
 /**
  * Routes phone input to Blender 3D nav (MMB orbit) or gamepad-style output.
  */
@@ -30,7 +36,7 @@ export class ControllerHost {
   private blender = new BlenderNavInput();
   private profileId = BLENDER_NAV_PROFILE_ID;
   private smoothed: Record<string, number> = {};
-  private lastButtons: Partial<PadButtons> = {};
+  private lastButtons: PadButtons = { ...DEFAULT_PAD_BUTTONS };
   private phoneMode: PadStateMessage["mode"] | null = null;
   private lastAxes: PadAxes = {
     leftX: 0,
@@ -61,8 +67,10 @@ export class ControllerHost {
     this.smoothed = {};
     this.syncOutputRouting();
     if (!this.pad.getStatus().armed) {
-      this.pad.resetAxes();
+      this.pad.resetAll();
       this.blender.release();
+      this.lastAxes = this.pad.getStatus().axes;
+      this.lastButtons = { ...DEFAULT_PAD_BUTTONS };
     }
     return this.getStatus();
   }
@@ -74,9 +82,9 @@ export class ControllerHost {
       this.fallback.releaseAll();
       this.blender.setEnabled(false);
       this.blender.release();
-      this.pad.resetAxes();
+      this.pad.resetAll();
       this.lastAxes = this.pad.getStatus().axes;
-      this.lastButtons = {};
+      this.lastButtons = { ...DEFAULT_PAD_BUTTONS };
     } else {
       this.syncOutputRouting();
     }
@@ -89,20 +97,13 @@ export class ControllerHost {
   }
 
   onMotion(motion: MotionMessage): ControllerHostStatus {
-    const blenderActive =
-      this.phoneMode === "blender" || isBlenderNavProfile(this.profileId);
-
-    // Touch gamepad/wheel owns the stream
-    if (
-      !blenderActive &&
-      (this.phoneMode === "gamepad" || this.phoneMode === "wheel")
-    ) {
+    // Touch gamepad/wheel owns the stream — ignore gyro motion mapping.
+    if (isTouchPadMode(this.phoneMode) && this.phoneMode !== "gyro") {
       return this.getStatus();
     }
 
-    if (blenderActive) {
+    if (this.isBlenderObjectActive()) {
       // Object rotation is applied by the Blender addon via GET /orient.
-      // Do not drive MMB viewport orbit in this mode.
       this.blender.setEnabled(false);
       this.blender.release();
       this.fallback.setEnabled(false);
@@ -110,6 +111,13 @@ export class ControllerHost {
     }
 
     if (!isControllerProfile(this.profileId) && this.phoneMode !== "gyro") {
+      return this.getStatus();
+    }
+
+    // Gyro mode on phone already packs axes into pad_state; only use motion
+    // mapping when desktop profile is an orientation→pad profile and phone
+    // is not sending touch pad_state for gamepad/wheel.
+    if (this.phoneMode === "gyro") {
       return this.getStatus();
     }
 
@@ -129,10 +137,22 @@ export class ControllerHost {
   }
 
   onPadState(state: PadStateMessage): ControllerHostStatus {
+    const prevMode = this.phoneMode;
     this.phoneMode = state.mode;
 
+    // Entering touch-controller modes: auto-arm so games receive input immediately.
+    if (isTouchPadMode(state.mode) && !isTouchPadMode(prevMode)) {
+      if (!this.pad.getStatus().armed) {
+        this.pad.setArmed(true);
+      }
+      this.syncOutputRouting();
+    }
+
     if (state.mode === "blender") {
-      // Blender mode streams motion separately; ignore pad axes.
+      // Blender mode streams motion separately; ignore pad axes/buttons.
+      if (isTouchPadMode(prevMode) && this.pad.getStatus().armed) {
+        this.pad.setArmed(false);
+      }
       this.syncOutputRouting();
       return this.getStatus();
     }
@@ -152,15 +172,18 @@ export class ControllerHost {
       leftX = state.wheel;
     }
 
-    this.lastAxes = this.pad.applyAxes({
-      leftX: leftX * sens,
-      leftY: leftY * sens,
-      rightX: rightX * sens,
-      rightY: rightY * sens,
-      leftTrigger,
-      rightTrigger,
-    });
-    this.lastButtons = state.buttons ?? {};
+    this.lastButtons = { ...DEFAULT_PAD_BUTTONS, ...state.buttons };
+    this.lastAxes = this.pad.applyPad(
+      {
+        leftX: leftX * sens,
+        leftY: leftY * sens,
+        rightX: rightX * sens,
+        rightY: rightY * sens,
+        leftTrigger,
+        rightTrigger,
+      },
+      this.lastButtons,
+    );
     this.pushGamepadFallback();
     return this.getStatus();
   }
@@ -168,10 +191,8 @@ export class ControllerHost {
   getStatus(): ControllerHostStatus {
     const pad = this.pad.getStatus();
     const blender = this.blender.getStatus();
-    const blenderObject =
-      this.phoneMode === "blender" || isBlenderNavProfile(this.profileId);
     let outputMode: ControllerHostStatus["outputMode"] = "idle";
-    if (blenderObject) {
+    if (this.isBlenderObjectActive()) {
       // Addon polls /orient — no Arm / OS injection required
       outputMode = "blender-object";
     } else if (pad.armed) {
@@ -180,6 +201,7 @@ export class ControllerHost {
     return {
       ...pad,
       axes: this.lastAxes,
+      buttons: this.lastButtons,
       outputMode,
       sensitivity: this.pad.getSensitivity(),
       profileId: this.profileId,
@@ -188,10 +210,14 @@ export class ControllerHost {
     };
   }
 
+  private isBlenderObjectActive(): boolean {
+    if (this.phoneMode === "blender") return true;
+    if (isTouchPadMode(this.phoneMode)) return false;
+    return isBlenderNavProfile(this.profileId);
+  }
+
   private syncOutputRouting(): void {
     const armed = this.pad.getStatus().armed;
-    const blenderActive =
-      this.phoneMode === "blender" || isBlenderNavProfile(this.profileId);
 
     if (!armed) {
       this.blender.setEnabled(false);
@@ -199,7 +225,7 @@ export class ControllerHost {
       return;
     }
 
-    if (blenderActive) {
+    if (this.isBlenderObjectActive()) {
       this.blender.setEnabled(false);
       this.blender.release();
       this.fallback.setEnabled(false);
@@ -212,11 +238,11 @@ export class ControllerHost {
   }
 
   private pushGamepadFallback(): void {
-    const status = this.pad.getStatus();
-    if (isBlenderNavProfile(this.profileId) || this.phoneMode === "blender") {
+    if (this.isBlenderObjectActive()) {
       this.fallback.setEnabled(false);
       return;
     }
+    const status = this.pad.getStatus();
     if (status.armed && !status.connected) {
       this.fallback.setEnabled(true);
       this.fallback.apply(this.lastAxes, this.pad.getSensitivity(), this.lastButtons);
