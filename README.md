@@ -1,10 +1,10 @@
 # GestureDock
 
-GestureDock turns the phones people already own into wireless controllers for a Windows PC. On a winter evening, friends can start a co-op game without hunting for spare pads, cables, or a free seat on the same sofa. The phone sends sticks, buttons, triggers, wheel, steering, and tilt. The desktop host applies those frames to a virtual Xbox 360 pad through ViGEm, so the game sees a real controller.
+GestureDock turns a phone into a wireless controller for a Windows PC. The phone sends sticks, buttons, triggers, wheel, steering, and tilt. The desktop host applies those frames to a virtual Xbox 360 pad through ViGEm, so games see a real controller.
 
-Two phones join the same session as **Player 1** and **Player 2**. Each phone owns its own player slot, and the desktop plugs a separate ViGEm Xbox 360 target for that slot. P1 input updates pad 1, P2 input updates pad 2.
+Two phones can join the same session as **Player 1** and **Player 2**. Each phone owns its own player slot, and the desktop plugs a separate ViGEm Xbox 360 target for that slot. P1 input updates pad 1, P2 input updates pad 2.
 
-This is a [WeMakeDevs Winter Hacks](https://www.wemakedevs.org/aws/winter) project, built with AWS Builder Center. Same-room play stays on the local Wi-Fi. When a friend is in another room, on mobile data, or on a phone that cannot reach the PC, the session continues through AWS: Amplify hosts the phone controller, API Gateway keeps the sockets, Lambda joins and relays, DynamoDB stores the room, and S3 hosts the Windows installer a judge can run.
+Same-room play stays on the local Wi-Fi. When a phone is in another room, on mobile data, or unable to reach the PC, the session continues through AWS: Amplify hosts the phone controller, API Gateway keeps the sockets, Lambda joins and relays, DynamoDB stores the room, and S3 hosts the Windows installer and the Android APK.
 
 | Phone mode | What the PC receives |
 |---|---|
@@ -17,26 +17,29 @@ Racing modes also inject keyboard keys for browser games that ignore pad trigger
 
 ---
 
-## Live links
+## Downloads
 
 The Windows PC app is the host. The phone page drives a game while GestureDock is running on that PC.
 
 | What | Link |
 |---|---|
 | Source | https://github.com/yashpatil4904/GestureDock |
-| PC setup, portable app, ViGEmBus driver, Android APK, judge kit | https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/index.html |
+| Download page | https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/index.html |
+| Windows setup | https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-Setup-0.1.0.exe |
+| Portable Windows app | https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-Portable-0.1.0.exe |
+| ViGEmBus driver | https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/ViGEmBus_1.22.0_x64_x86_arm64.exe |
 | Android APK | https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-debug.apk |
+| Windows installer kit | https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-Windows-Kit-0.1.0.zip |
 | Phone controller (iPhone Safari and Android Chrome) | https://main.duunjfmqs2wdv.amplifyapp.com |
 | AWS room WebSocket | `wss://luybaeccig.execute-api.us-east-1.amazonaws.com/prod` |
-| Hackathon | https://www.wemakedevs.org/aws/winter |
 
 The pairing code is created by the running PC app. It changes when the desktop restarts or when someone presses **New code**. Phones must use the code currently shown on that PC.
 
 ---
 
-## Judge path, about five minutes
+## Quick start
 
-Judges can run this without cloning the repo. A Windows PC is required, because the virtual Xbox pads are created on that PC.
+A Windows PC is required, because the virtual Xbox pads are created on that PC.
 
 1. On the Windows PC, open the [download page](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/index.html).
 2. Install **ViGEmBus**, then run **GestureDock Setup**. If SmartScreen appears, choose **More info**, then **Run anyway**.
@@ -46,27 +49,13 @@ Judges can run this without cloning the repo. A Windows PC is required, because 
 6. Choose **Gamepad**. Click the game window, then open https://gamepad-tester.com and move a stick.
 7. Optional second player: connect a second phone with the same code. The desktop shows **P1** and **P2**, and gamepad-tester lists two controllers.
 
-That path uses AWS end to end: the phone page is on Amplify, the room code joins through API Gateway and Lambda, and DynamoDB holds the player slots. The desktop still writes the pads locally.
-
----
-
-## What judges look for
-
-Winter Hacks scores five things. GestureDock is built to show each one.
-
-| Criterion | How GestureDock answers it |
-|---|---|
-| **Idea and impact** | Winter evenings and festive co-op nights stall when nobody has a spare controller. GestureDock uses the phones already in the room, and a second phone becomes Player 2. |
-| **Built on AWS** | Amplify, API Gateway WebSocket, Lambda, DynamoDB, S3, and SAM CLI. AWS is the path that lets a phone reach a home PC with no public address. |
-| **Design and usability** | A judge installs the PC app from the download page, opens the phone link, and enters the code on screen. Modes are named Gamepad, Wheel, Gyro, and Blender. |
-| **Execution** | The working loop is one phone, one virtual pad, and a live game or gamepad-tester. Two phones produce two pads. |
-| **Demo video** | The three-minute recording shows the winter problem, a phone connecting, both pads, and where AWS fits. See [Demo video](#demo-video-under-3-minutes). |
+On this path the phone page is on Amplify, the room code joins through API Gateway and Lambda, and DynamoDB holds the player slots. The desktop still writes the pads locally.
 
 ---
 
 ## Which phone setup to use
 
-| Phone | Same Wi-Fi as the PC | Another network, or the public demo |
+| Phone | Same Wi-Fi as the PC | Another network |
 |---|---|---|
 | **iPhone** | Safari on the **iPhone sensors** HTTPS address printed on the PC: `https://<PC-LAN-IP>:47831/?code=<CODE>` | Safari on the Amplify page, then the room code |
 | **Android browser** | Chrome on the LAN QR or `http://<PC-LAN-IP>:47832/?code=<CODE>` | Chrome on the Amplify page, then the room code |
@@ -78,7 +67,7 @@ iPhone motion sensors work on an HTTPS page. The Amplify page and the PC HTTPS s
 
 ## Set up the Windows PC
 
-1. Open the [PC download page](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/index.html).
+1. Open the [download page](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/index.html). From there, download [ViGEmBus](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/ViGEmBus_1.22.0_x64_x86_arm64.exe) and [GestureDock Setup](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-Setup-0.1.0.exe). The [portable app](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-Portable-0.1.0.exe) runs without the installer.
 2. Install **ViGEmBus** once. This driver is what lets Windows see the virtual Xbox pads.
 3. Run **GestureDock Setup**. If Windows SmartScreen appears, choose **More info**, then **Run anyway**. This build is unsigned.
 4. Open **GestureDock**. Allow it through Windows Firewall if Windows asks. The window shows a QR code, the room code, the LAN address, the iPhone sensors address, and the cloud status.
@@ -86,7 +75,7 @@ iPhone motion sensors work on an HTTPS page. The Amplify page and the PC HTTPS s
 6. Click the game window once after a phone connects, so the game has focus.
 7. Confirm the pad at [gamepad-tester.com](https://gamepad-tester.com). The desktop panel should show **vigem** or **vigem+keys**.
 
-The portable app on the same page runs without the installer. The judge kit zip contains the setup, the driver, and a short start file. The Android APK is on the same download page.
+The [Windows installer kit](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-Windows-Kit-0.1.0.zip) contains the setup, the driver, and a short start file. The Android APK is linked above.
 
 The PC app stays open for the whole session. AWS carries phone input to that PC. The virtual pads are created on the PC, inside the Windows session where the game is running.
 
@@ -98,7 +87,7 @@ Windows needs to stay awake. A sleeping PC drops the room, and phones then repor
 
 iPhone players use Safari. Motion sensors on iOS work on an HTTPS page, and the player taps **Enable sensors** so Safari can show the permission prompt. There is no App Store build; Add to Home Screen is optional.
 
-### iPhone on another network, or the fastest public demo
+### iPhone on another network
 
 1. Start GestureDock on the PC and wait for **Cloud linked**.
 2. On the iPhone, open Safari and go to https://main.duunjfmqs2wdv.amplifyapp.com
@@ -156,7 +145,7 @@ Download the APK:
 
 https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/GestureDock-debug.apk
 
-The same file is on the [download page](https://gesturedock-phone-690788838329-us-east-1.s3.us-east-1.amazonaws.com/download/index.html). To rebuild it from the repo:
+To rebuild it from the repo:
 
 ```powershell
 pnpm.cmd --filter @gesturedock/phone apk:debug
@@ -172,7 +161,7 @@ pnpm.cmd --filter @gesturedock/phone apk:debug
 
 **Disconnect** in the phone settings ends the session.
 
-If Play Protect warns about an unknown debug build, choose to install anyway. This APK is the debug build published for the demo.
+If Play Protect warns about an unknown debug build, choose to install anyway. This APK is the current debug build.
 
 ---
 
@@ -192,7 +181,7 @@ An iPhone and an Android phone can share one session. Both phones can use LAN, b
 
 ## Where AWS fits
 
-Winter Hacks asks for a working project on AWS, and asks the demo to show where AWS fits. Using an AWS service or an AWS open-source tool is required to win a prize. GestureDock uses AWS for the parts a home PC cannot publish by itself: a public HTTPS phone page, a meeting point for phones that cannot reach `192.168.x.x`, and a download page for the Windows host and the Android APK.
+GestureDock uses AWS for the parts a home PC cannot publish by itself: a public HTTPS phone page, a meeting point for phones that cannot reach `192.168.x.x`, and public downloads for the Windows host and the Android APK.
 
 ```text
 iPhone Safari / Android Chrome / Android app
@@ -216,7 +205,7 @@ HTTP :47832 for the phone page and the Android app socket
 HTTPS :47831 for iPhone motion sensors
 
 S3 hosts the Windows setup, the portable app, the ViGEmBus driver,
-the Android APK, the download page, and the judge kit.
+the Android APK, and the Windows installer kit.
 SAM CLI builds and deploys the room stack.
 ```
 
@@ -225,11 +214,11 @@ SAM CLI builds and deploys the room stack.
 | **Amplify Hosting** (`ap-south-1`) | Serves the phone controller over public HTTPS. iPhone sensors work on this origin, and a player can open the link without installing the repo. |
 | **API Gateway WebSocket** (`us-east-1`) | Keeps a live socket from each phone and from the desktop. A home PC has no public address, so the phones and the PC meet at this API. |
 | **Lambda** | `Connect` records a new socket. `Default` accepts `join` and `relay`. `Disconnect` frees the slot and tells the room who left. A controller join succeeds only while the desktop host is in that room. |
-| **DynamoDB** | Stores room members, connection ids, and player slots. On-demand billing fits a demo. TTL removes stale rows so a dropped phone does not keep a pad reserved. |
-| **S3** (`us-east-1`) | Hosts the download page, the Windows installers, the driver, the Android APK, and the judge kit a judge can run without cloning the repo. |
+| **DynamoDB** | Stores room members, connection ids, and player slots. On-demand billing fits a live session. TTL removes stale rows so a dropped phone does not keep a pad reserved. |
+| **S3** (`us-east-1`) | Hosts the Windows installers, the driver, the Android APK, and the Windows installer kit. The links in this README download those files directly. |
 | **SAM CLI** | Builds and deploys the WebSocket API, the three Lambdas, IAM, and the table as stack `gesturedock-rooms`. |
 
-Same-Wi-Fi play uses the LAN bridge, so both pads stay at the local send rate. The AWS path is the one that makes the project usable when the phone and the PC are on different networks, and it is the path a judge can open from a phone browser with only the room code.
+Same-Wi-Fi play uses the LAN bridge, so both pads stay at the local send rate. The AWS path is the one that makes the project usable when the phone and the PC are on different networks. A phone browser can join with only the room code.
 
 ### Why this architecture keeps two gamepads fluent
 
@@ -245,38 +234,6 @@ A gamepad stream is a continuous state update, about 50 times a second per phone
 8. **A controller join succeeds only while the desktop host is in that room.** The phone then knows the PC is actually listening. A stale code is rejected, and the game receives input only from a live host.
 
 The same pairing code is the LAN code and the cloud room id. One code on the desktop is enough for either path, and both phones use that code to land in the same two-slot session.
-
----
-
-## Demo video, under 3 minutes
-
-Winter Hacks has no live judging round. The submission is the repo, the writeup, and a recorded demo under three minutes. The video should show what GestureDock does, who it is for, and where AWS fits.
-
-| Time | Show |
-|---|---|
-| 0:00–0:25 | The winter problem: friends want a co-op game on a cold evening, and nobody has spare controllers. GestureDock turns phones into P1 and P2. |
-| 0:25–0:50 | Open the PC download page, start GestureDock, show the QR and the room code. Point at **Cloud linked**. |
-| 0:50–1:25 | iPhone Safari or Android opens the Amplify link, enters the code, connects, and plays Gamepad. Open gamepad-tester and show the virtual pad moving. |
-| 1:25–1:55 | Second phone joins as P2. An iPhone and an Android phone together make the cross-device point. Show both slots on the desktop and both pads on gamepad-tester. |
-| 1:55–2:25 | Say the AWS path out loud: Amplify serves the phone page, API Gateway holds the sockets, Lambda joins the room and relays frames, DynamoDB stores the slots, S3 hosts the PC installer and the APK. |
-| 2:25–2:50 | Same-Wi-Fi shot: scan the LAN QR on Android, or open the iPhone sensors address, and show the local path. |
-| 2:50–3:00 | Close on the festive co-op result: two phones, one PC, and a game that starts without extra controllers. |
-
-Record the phone and the PC screen in the same take if you can. Keep the room code readable. Speak the AWS names; the judges score the video.
-
-### Submission checklist
-
-Winter Hacks closes at midnight IST on Sunday, December 20, 2026. The form asks for the repo, a writeup, and a demo video under three minutes.
-
-- Repo is public and this README is the setup writeup: https://github.com/yashpatil4904/GestureDock
-- Writeup says who the project is for: friends who want to play together on a winter evening, using the phones they already have.
-- Demo video is under three minutes and shows the working pads plus the AWS path.
-- Live links in the writeup: PC download page, Amplify phone page, Android APK, and the repo.
-- Student verification on AWS Builder Center is done, before or after submit. Verification is mandatory, and the profile should include a picture and a bio.
-
-Suggested writeup lines:
-
-> GestureDock lets friends play a winter co-op night with the phones they already have. One Windows PC runs the host. Each phone becomes a player. Same-room play uses the local Wi-Fi. When a player is on another network, Amplify, API Gateway, Lambda, and DynamoDB carry the controller to that PC, and S3 hosts the installer a judge can run.
 
 ---
 
@@ -453,11 +410,11 @@ A phone UI change is live on LAN as soon as the desktop serves the new build. A 
 
 ### What has to be running
 
-| Audience | What must be running |
+| Setup | What must be running |
 |---|---|
 | Same room, same Wi-Fi | Desktop app and ViGEm. Phones use the LAN QR, the iPhone sensors address, the Android app, or the phone browser. |
 | Phone on mobile data or another network | Desktop app and ViGEm, desktop **Cloud linked**, AWS stack, and the Amplify page or the Android app with the room code. |
-| Judge installing the PC host | ViGEmBus, then GestureDock Setup from the S3 download page. |
+| Installing the PC host | ViGEmBus, then GestureDock Setup, from the links in this README. |
 | New phone UI on the public link | Rebuild and upload the Amplify zip. |
 | New phone UI on the APK | Rebuild, re-upload, and reinstall the APK. |
 
@@ -511,4 +468,4 @@ More relay notes: [`infra/aws/README.md`](infra/aws/README.md) and [`infra/aws/D
 
 ## License
 
-Source for this hackathon project lives in this repository. ViGEm and game trademarks belong to their owners.
+Source lives in this repository. ViGEm and game trademarks belong to their owners.
