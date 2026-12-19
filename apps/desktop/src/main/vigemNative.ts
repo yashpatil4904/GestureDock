@@ -71,6 +71,9 @@ function findViGEmClientDll(): string | null {
   // Vendored copy next to the desktop app (survives Electron packaging / ABI mismatch)
   candidates.push(join(__dirname, "..", "..", "vendor", "vigem", "ViGEmClient.dll"));
   candidates.push(join(process.cwd(), "vendor", "vigem", "ViGEmClient.dll"));
+  if (process.resourcesPath) {
+    candidates.push(join(process.resourcesPath, "vigem", "ViGEmClient.dll"));
+  }
 
   for (const path of candidates) {
     if (existsSync(path)) return path;

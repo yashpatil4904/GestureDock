@@ -65,6 +65,9 @@ function findDll(): string | null {
   }
   candidates.push(join(__dirname, "..", "..", "vendor", "vigem", "ViGEmClient.dll"));
   candidates.push(join(process.cwd(), "vendor", "vigem", "ViGEmClient.dll"));
+  if (process.resourcesPath) {
+    candidates.push(join(process.resourcesPath, "vigem", "ViGEmClient.dll"));
+  }
   for (const path of candidates) {
     if (existsSync(path)) return path;
   }

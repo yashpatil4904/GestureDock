@@ -1,0 +1,40 @@
+appId: com.gesturedock.desktop
+productName: GestureDock
+copyright: GestureDock
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - package.json
+  - vendor/**
+asar: true
+asarUnpack:
+  - "**/*.node"
+  - "**/koffi/**"
+  - "**/vigemclient/**"
+extraResources:
+  - from: ../phone/dist
+    to: phone
+  - from: vendor/vigem
+    to: vigem
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: GestureDock-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: GestureDock
+  artifactName: GestureDock-Setup-${version}.exe
+portable:
+  artifactName: GestureDock-Portable-${version}.exe

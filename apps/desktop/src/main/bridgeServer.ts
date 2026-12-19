@@ -1,3 +1,4 @@
+import { createReadStream, existsSync, statSync } from "node:fs";
 import {
   createServer as createHttpServer,
   request as httpRequest,
@@ -5,6 +6,7 @@ import {
   type Server as HttpServer,
   type ServerResponse,
 } from "node:http";
+import { extname, resolve, sep } from "node:path";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -78,6 +80,7 @@ export class BridgeServer {
   private cleartextPort = CLEARTEXT_BRIDGE_PORT;
   private handlers: BridgeServerHandlers;
   private tls: TlsMaterial;
+  private phoneUiDir: string | null;
   private latestOrient: OrientPayload = {
     active: false,
     t: 0,
@@ -91,9 +94,10 @@ export class BridgeServer {
     calibrateSeq: 0,
   };
 
-  constructor(handlers: BridgeServerHandlers, tls: TlsMaterial) {
+  constructor(handlers: BridgeServerHandlers, tls: TlsMaterial, phoneUiDir?: string) {
     this.handlers = handlers;
     this.tls = tls;
+    this.phoneUiDir = phoneUiDir ?? null;
   }
 
   get snapshot(): BridgeSnapshot {
@@ -118,6 +122,24 @@ export class BridgeServer {
       taken[state.playerSlot] = true;
     }
     return taken;
+  }
+
+  /** Drop a previous socket for this phone and return the slot it held. */
+  private reclaimDeviceSlot(socket: WebSocket, deviceId: string): PlayerSlot | null {
+    if (!deviceId) return null;
+    let reclaimed: PlayerSlot | null = null;
+    for (const [other, state] of this.clients) {
+      if (other === socket || state.deviceId !== deviceId || state.role !== "controller") continue;
+      if (state.playerSlot === 1 || state.playerSlot === 2) reclaimed = state.playerSlot;
+      state.paired = false;
+      state.playerSlot = null;
+      try {
+        other.close();
+      } catch {
+        // close handler releases nothing once the slot is cleared
+      }
+    }
+    return reclaimed;
   }
 
   private assignSlot(requested: PlayerSlot | "auto" | undefined): PlayerSlot | null {
@@ -146,15 +168,13 @@ export class BridgeServer {
 
     this.httpsServer = createHttpsServer({ key: this.tls.key, cert: this.tls.cert }, (req, res) => {
       if (this.serveApi(req, res, true)) return;
-      proxyToPhoneUi(req, res, this.handlers.onLog);
+      this.servePhoneUi(req, res);
     });
 
     this.cleartextServer = createHttpServer((req, res) => {
       if (this.serveApi(req, res, false)) return;
-      res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
-      res.end(
-        "GestureDock bridge. Blender addon: GET http://127.0.0.1:47832/orient\nWebSocket: /bridge",
-      );
+      // Phone browsers can open this HTTP page without trusting the LAN certificate.
+      this.servePhoneUi(req, res);
     });
 
     this.wssSecure = new WebSocketServer({ server: this.httpsServer, path: BRIDGE_WS_PATH });
@@ -196,6 +216,15 @@ export class BridgeServer {
       return true;
     }
     return false;
+  }
+
+  private servePhoneUi(req: IncomingMessage, res: ServerResponse): void {
+    const remote = req.socket.remoteAddress ?? "";
+    if (remote && !remote.includes("127.0.0.1") && remote !== "::1") {
+      this.handlers.onLog?.(`Phone page ${req.method ?? "GET"} ${req.url ?? "/"} from ${remote}`);
+    }
+    if (this.phoneUiDir && serveBuiltPhoneUi(this.phoneUiDir, req, res)) return;
+    proxyToPhoneUi(req, res, this.handlers.onLog);
   }
 
   private bindSocketServer(wss: WebSocketServer): void {
@@ -342,7 +371,12 @@ export class BridgeServer {
       state.deviceId = message.deviceId;
 
       if (role === "controller") {
-        const slot = this.assignSlot(message.playerSlot);
+        const reclaimed = this.reclaimDeviceSlot(socket, message.deviceId);
+        const requested =
+          message.playerSlot === 1 || message.playerSlot === 2
+            ? message.playerSlot
+            : reclaimed ?? message.playerSlot;
+        const slot = this.assignSlot(requested);
         if (!slot) {
           this.send(socket, {
             type: "hello_ack",
@@ -515,6 +549,56 @@ export class BridgeServer {
   private emitSnapshot(): void {
     this.handlers.onSnapshot(this.snapshot);
   }
+}
+
+const PHONE_UI_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".ico": "image/x-icon",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+};
+
+function serveBuiltPhoneUi(root: string, req: IncomingMessage, res: ServerResponse): boolean {
+  const indexPath = resolve(root, "index.html");
+  if (!existsSync(indexPath)) return false;
+
+  const rawPath = (req.url ?? "/").split("?")[0] || "/";
+  let decoded = "/";
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    decoded = "/";
+  }
+  const relative = decoded === "/" ? "index.html" : decoded.replace(/^\/+/, "");
+  const rootResolved = resolve(root);
+  let filePath = resolve(rootResolved, relative);
+  if (filePath !== rootResolved && !filePath.startsWith(rootResolved + sep)) {
+    res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+    res.end("Forbidden");
+    return true;
+  }
+
+  if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+    if (extname(relative)) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return true;
+    }
+    filePath = indexPath;
+  }
+
+  const type = PHONE_UI_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream";
+  res.writeHead(200, {
+    "content-type": type,
+    "cache-control": "no-store",
+  });
+  createReadStream(filePath).pipe(res);
+  return true;
 }
 
 function proxyToPhoneUi(

@@ -259,7 +259,10 @@ export class PhoneBridge {
     });
 
     socket.addEventListener("close", () => {
-      if (this.socket === socket) this.socket = null;
+      // A replaced socket closes after the new one is already current.
+      // Ignoring that late close keeps the fresh connection from being torn down.
+      if (this.socket !== socket) return;
+      this.socket = null;
       this.clearConnectTimer();
       if (this.intentionalClose) return;
 
@@ -280,26 +283,31 @@ export class PhoneBridge {
 
       if (!this.autoReconnect || this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
         this.autoReconnect = false;
-        this.lastError =
-          this.transport === "cloud"
-            ? "Cloud room unreachable — is the desktop online and joined to this code?"
-            : unreachableHint(url);
+        if (!this.lastError) {
+          this.lastError =
+            this.transport === "cloud"
+              ? "Cloud room unreachable — is the desktop online and joined to this code?"
+              : unreachableHint(url);
+        }
         this.handlers.onState?.("error", this.lastError);
         return;
       }
 
-      this.handlers.onState?.(
-        "idle",
-        `Connection lost — retry ${this.reconnectAttempt + 1}/${MAX_RECONNECT_ATTEMPTS}…`,
-      );
+      const retryLabel = this.lastError
+        ? `${this.lastError} Retry ${this.reconnectAttempt + 1}/${MAX_RECONNECT_ATTEMPTS}…`
+        : `Connection lost — retry ${this.reconnectAttempt + 1}/${MAX_RECONNECT_ATTEMPTS}…`;
+      this.handlers.onState?.("connecting", retryLabel);
       this.scheduleReconnect();
     });
 
     socket.addEventListener("error", () => {
-      this.lastError =
-        this.transport === "cloud"
-          ? "Cloud WebSocket error"
-          : unreachableHint(url);
+      if (this.socket !== socket) return;
+      if (!this.lastError) {
+        this.lastError =
+          this.transport === "cloud"
+            ? "Cloud WebSocket error"
+            : unreachableHint(url);
+      }
     });
   }
 
@@ -308,6 +316,15 @@ export class PhoneBridge {
     try {
       msg = JSON.parse(raw) as Record<string, unknown>;
     } catch {
+      return;
+    }
+
+    if (msg.type === "host_left") {
+      this.helloOk = false;
+      this.lastError =
+        typeof msg.reason === "string" ? msg.reason : "Desktop left the room — reconnect";
+      this.handlers.onState?.("connecting", this.lastError);
+      socket.close();
       return;
     }
 

@@ -58,6 +58,47 @@ export async function handler(event) {
     }),
   );
 
+  if (role === "host") {
+    const peers = await ddb.send(
+      new QueryCommand({
+        TableName: TABLE,
+        KeyConditionExpression: "pk = :pk",
+        ExpressionAttributeValues: { ":pk": `ROOM#${room}` },
+      }),
+    );
+    const client = new ApiGatewayManagementApiClient({
+      endpoint: `https://${domain}/${stage}`,
+    });
+    const payload = Buffer.from(
+      JSON.stringify({
+        type: "host_left",
+        reason: "Desktop left the room — reconnect",
+        room,
+      }),
+    );
+    await Promise.all(
+      (peers.Items ?? []).map(async (m) => {
+        try {
+          await client.send(
+            new PostToConnectionCommand({
+              ConnectionId: m.connectionId,
+              Data: payload,
+            }),
+          );
+        } catch (err) {
+          if (err?.$metadata?.httpStatusCode === 410) {
+            await ddb.send(
+              new DeleteCommand({
+                TableName: TABLE,
+                Key: { pk: `ROOM#${room}`, sk: `CONN#${m.connectionId}` },
+              }),
+            );
+          }
+        }
+      }),
+    );
+  }
+
   if (role === "controller" && (playerSlot === 1 || playerSlot === 2)) {
     const peers = await ddb.send(
       new QueryCommand({
@@ -66,6 +107,15 @@ export async function handler(event) {
         ExpressionAttributeValues: { ":pk": `ROOM#${room}` },
       }),
     );
+    const slotStillHeld = (peers.Items ?? []).some(
+      (m) =>
+        m.connectionId !== connectionId &&
+        m.role === "controller" &&
+        m.playerSlot === playerSlot,
+    );
+    if (slotStillHeld) {
+      return { statusCode: 200, body: "replaced" };
+    }
     const client = new ApiGatewayManagementApiClient({
       endpoint: `https://${domain}/${stage}`,
     });

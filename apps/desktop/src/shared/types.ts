@@ -17,6 +17,8 @@ export interface DesktopSnapshot {
   slots: { 1: boolean; 2: boolean };
   lanIp: string;
   phoneUrl: string;
+  /** HTTPS LAN page — needed for iPhone motion sensors. */
+  phoneHttpsUrl: string;
   /** Cleartext WS URL for native Capacitor apps. */
   nativeWsUrl: string;
   /** Amplify HTTPS UI — join this room code over cloud WSS (WAN / judges). */

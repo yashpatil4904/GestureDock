@@ -627,7 +627,12 @@ export function App() {
             ))}
           </div>
           <div className="pair-actions">
-            <button type="button" className="primary" onClick={connect}>
+            <button
+              type="button"
+              className="primary"
+              onClick={connect}
+              disabled={bridgeState === "connecting"}
+            >
               {bridgeState === "connecting" ? "Connecting…" : "Connect"}
             </button>
             <button type="button" className="secondary" onClick={enableSensors}>

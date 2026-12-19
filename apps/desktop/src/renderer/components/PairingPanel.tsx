@@ -116,7 +116,11 @@ export function PairingPanel({ snapshot, onRotateCode }: PairingPanelProps) {
       </div>
       {snapshot.cloudError ? <p className="err">{snapshot.cloudError}</p> : null}
       <p className="muted tiny pair-meta">
-        LAN {snapshot.lanIp}:{snapshot.port}
+        Open on the phone: {snapshot.phoneUrl}
+      </p>
+      <p className="muted tiny pair-meta">
+        LAN {snapshot.lanIp}:{snapshot.cleartextPort}
+        {snapshot.phoneHttpsUrl ? ` · iPhone sensors ${snapshot.phoneHttpsUrl}` : ""}
         {snapshot.cloudPhoneUrl
           ? ` · Cloud ${snapshot.cloudLinked ? "linked" : "connecting"}`
           : ""}

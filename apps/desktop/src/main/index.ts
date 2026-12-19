@@ -1,4 +1,5 @@
 import { app, BrowserWindow, globalShortcut, ipcMain } from "electron";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   BRIDGE_WS_PATH,
@@ -26,12 +27,25 @@ let latestSnapshot: BridgeSnapshot | null = null;
 let latestCloud: CloudHostStatus | null = null;
 const controller = new ControllerHost();
 
-function phonePairUrl(code: string, lanIp: string, bridgePort: number): string {
+function phonePairUrl(code: string, lanIp: string, cleartextPort: number): string {
+  return `http://${lanIp}:${cleartextPort}/?code=${encodeURIComponent(code)}`;
+}
+
+function phoneSensorUrl(code: string, lanIp: string, bridgePort: number): string {
   return `https://${lanIp}:${bridgePort}/?code=${encodeURIComponent(code)}`;
 }
 
 function nativeWsUrl(lanIp: string, cleartextPort: number): string {
   return `ws://${lanIp}:${cleartextPort}${BRIDGE_WS_PATH}`;
+}
+
+function resolvePhoneUiDir(): string {
+  const candidates = [
+    join(process.resourcesPath ?? "", "phone"),
+    join(app.getAppPath(), "..", "phone", "dist"),
+    join(__dirname, "..", "..", "..", "phone", "dist"),
+  ];
+  return candidates.find((dir) => existsSync(join(dir, "index.html"))) ?? candidates[1];
 }
 
 function enrichSnapshot(snapshot: BridgeSnapshot) {
@@ -40,7 +54,8 @@ function enrichSnapshot(snapshot: BridgeSnapshot) {
   return {
     ...snapshot,
     lanIp,
-    phoneUrl: phonePairUrl(snapshot.code, lanIp, snapshot.port),
+    phoneUrl: phonePairUrl(snapshot.code, lanIp, snapshot.cleartextPort),
+    phoneHttpsUrl: phoneSensorUrl(snapshot.code, lanIp, snapshot.port),
     nativeWsUrl: nativeWsUrl(lanIp, snapshot.cleartextPort),
     cloudPhoneUrl: cloudPhoneUrl(snapshot.code),
     cloudWsUrl: cloud?.url ?? DEFAULT_CLOUD_WS,
@@ -167,11 +182,13 @@ async function startBridge(): Promise<void> {
       onLog: pushLog,
     },
     tls,
+    resolvePhoneUiDir(),
   );
   const snapshot = await bridge.start(DEFAULT_BRIDGE_PORT);
   pushSnapshot(snapshot);
   syncCloudRoom(snapshot.code);
-  pushLog(`LAN Safari/PWA: ${phonePairUrl(snapshot.code, lanIp, snapshot.port)}`);
+  pushLog(`LAN phone page: ${phonePairUrl(snapshot.code, lanIp, snapshot.cleartextPort)}`);
+  pushLog(`LAN HTTPS sensors: ${phoneSensorUrl(snapshot.code, lanIp, snapshot.port)}`);
   pushLog(`Native app WS: ${nativeWsUrl(lanIp, snapshot.cleartextPort)}`);
   pushLog(`Cloud (Amplify): ${cloudPhoneUrl(snapshot.code)}`);
   pushLog("Co-op: two phones → Player 1 + Player 2 (separate Xbox pads)");

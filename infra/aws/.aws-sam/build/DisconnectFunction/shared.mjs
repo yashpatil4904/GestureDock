@@ -95,6 +95,17 @@ export async function postJson(client, connectionId, payload) {
   );
 }
 
+/** Post to a socket. A closed socket is a normal race, not a Lambda crash. */
+export async function postJsonSafe(client, connectionId, payload) {
+  try {
+    await postJson(client, connectionId, payload);
+    return true;
+  } catch (err) {
+    if (err?.$metadata?.httpStatusCode === 410) return false;
+    throw err;
+  }
+}
+
 export async function broadcast(client, room, fromConnectionId, payload) {
   const members = await listRoom(room);
   await Promise.all(

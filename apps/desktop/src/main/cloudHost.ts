@@ -28,6 +28,8 @@ export interface CloudHostHandlers {
 
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 12000;
+const JOIN_ACK_MS = 8000;
+const KEEPALIVE_MS = 4 * 60 * 1000;
 
 /**
  * Desktop joins the AWS room as `host` and feeds local ViGEm from relayed pad frames.
@@ -46,6 +48,8 @@ export class CloudHost {
   private reconnectAttempt = 0;
   private intentionalClose = false;
   private lastPadT: Record<PlayerSlot, number> = { 1: 0, 2: 0 };
+  private joinTimer: ReturnType<typeof setTimeout> | null = null;
+  private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(handlers: CloudHostHandlers, url = DEFAULT_CLOUD_WS) {
     this.handlers = handlers;
@@ -92,6 +96,8 @@ export class CloudHost {
     this.enabled = false;
     this.intentionalClose = true;
     this.clearReconnect();
+    this.clearJoinTimer();
+    this.clearKeepalive();
     this.room = null;
     this.connected = false;
     this.connecting = false;
@@ -135,6 +141,7 @@ export class CloudHost {
         role: "host",
         deviceId: `desktop-host`,
       });
+      this.armJoinTimer(socket);
     });
 
     socket.on("message", (data) => {
@@ -153,6 +160,8 @@ export class CloudHost {
       this.socket = null;
       this.connected = false;
       this.connecting = false;
+      this.clearJoinTimer();
+      this.clearKeepalive();
       this.emitStatus();
       if (this.intentionalClose || !this.enabled) return;
       this.scheduleReconnect();
@@ -176,6 +185,8 @@ export class CloudHost {
         this.connecting = false;
         this.reconnectAttempt = 0;
         this.error = null;
+        this.clearJoinTimer();
+        this.startKeepalive();
         this.handlers.onLog?.(
           `Cloud room linked — Amplify phones can join with code ${this.room}`,
         );
@@ -186,6 +197,11 @@ export class CloudHost {
         this.error = typeof msg.reason === "string" ? msg.reason : "Cloud join rejected";
         this.handlers.onLog?.(`Cloud join failed: ${this.error}`);
         this.emitStatus();
+        try {
+          this.socket?.close();
+        } catch {
+          // close handler reconnects
+        }
       }
       return;
     }
@@ -263,6 +279,47 @@ export class CloudHost {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  private armJoinTimer(socket: WebSocket): void {
+    this.clearJoinTimer();
+    this.joinTimer = setTimeout(() => {
+      this.joinTimer = null;
+      if (this.socket !== socket || this.connected) return;
+      this.error = "Cloud room join timed out";
+      this.handlers.onLog?.("Cloud room join timed out — reconnecting");
+      try {
+        socket.close();
+      } catch {
+        // close handler reconnects
+      }
+    }, JOIN_ACK_MS);
+  }
+
+  private clearJoinTimer(): void {
+    if (this.joinTimer) {
+      clearTimeout(this.joinTimer);
+      this.joinTimer = null;
+    }
+  }
+
+  private startKeepalive(): void {
+    this.clearKeepalive();
+    this.keepaliveTimer = setInterval(() => {
+      if (!this.connected || !this.room) return;
+      this.sendRaw({
+        action: "relay",
+        room: this.room,
+        message: { type: "host_keepalive", t: Date.now() },
+      });
+    }, KEEPALIVE_MS);
+  }
+
+  private clearKeepalive(): void {
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
     }
   }
 

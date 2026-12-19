@@ -4,6 +4,7 @@ import {
   listRoom,
   managementClient,
   postJson,
+  postJsonSafe,
   putConnection,
   ddb,
   TABLE,
@@ -31,7 +32,7 @@ export async function handler(event) {
   if (action === "join") {
     const room = String(body.room || "").trim().toUpperCase();
     if (!room || room.length < 4) {
-      await postJson(client, connectionId, {
+      await postJsonSafe(client, connectionId, {
         type: "hello_ack",
         ok: false,
         reason: "room code required (4+ chars)",
@@ -42,7 +43,36 @@ export async function handler(event) {
     const role = body.role === "host" ? "host" : "controller";
     let playerSlot = body.playerSlot === 2 ? 2 : body.playerSlot === 1 ? 1 : null;
 
-    const members = await liveMembers(client, room, await listRoom(room, { fresh: true }));
+    const deviceId = typeof body.deviceId === "string" ? body.deviceId : "";
+    let members = await liveMembers(client, room, await listRoom(room, { fresh: true }));
+
+    // The same phone or desktop rejoining must replace its old socket.
+    // Otherwise a half-closed session keeps the slot and the retry looks unreachable.
+    if (deviceId) {
+      const stale = members.filter(
+        (m) => m.deviceId === deviceId && m.connectionId !== connectionId && m.role === role,
+      );
+      for (const member of stale) {
+        if (
+          role === "controller" &&
+          !playerSlot &&
+          (member.playerSlot === 1 || member.playerSlot === 2)
+        ) {
+          playerSlot = member.playerSlot;
+        }
+        await deleteConnection(room, member.connectionId);
+        await ddb.send(
+          new DeleteCommand({
+            TableName: TABLE,
+            Key: { pk: `CONNMAP#${member.connectionId}`, sk: "ROOM" },
+          }),
+        );
+      }
+      if (stale.length) {
+        members = members.filter((m) => !stale.some((old) => old.connectionId === m.connectionId));
+      }
+    }
+
     const controllers = members.filter((m) => m.role === "controller");
     const taken = { 1: false, 2: false };
     for (const m of controllers) {
@@ -50,7 +80,7 @@ export async function handler(event) {
     }
 
     if (role === "controller" && !members.some((m) => m.role === "host")) {
-      await postJson(client, connectionId, {
+      await postJsonSafe(client, connectionId, {
         type: "hello_ack",
         ok: false,
         retry: true,
@@ -62,7 +92,7 @@ export async function handler(event) {
 
     if (role === "controller") {
       if (playerSlot && taken[playerSlot]) {
-        await postJson(client, connectionId, {
+        await postJsonSafe(client, connectionId, {
           type: "hello_ack",
           ok: false,
           reason: `Player ${playerSlot} is taken`,
@@ -74,7 +104,7 @@ export async function handler(event) {
         playerSlot = !taken[1] ? 1 : !taken[2] ? 2 : null;
       }
       if (!playerSlot) {
-        await postJson(client, connectionId, {
+        await postJsonSafe(client, connectionId, {
           type: "hello_ack",
           ok: false,
           reason: "Both Player 1 and Player 2 are taken",
@@ -90,7 +120,7 @@ export async function handler(event) {
       connectionId,
       role,
       playerSlot,
-      deviceId: body.deviceId,
+      deviceId,
     });
 
     // Reverse map for $disconnect
@@ -112,13 +142,17 @@ export async function handler(event) {
       }),
     );
 
-    await postJson(client, connectionId, {
+    const delivered = await postJsonSafe(client, connectionId, {
       type: "hello_ack",
       ok: true,
       playerSlot: playerSlot ?? undefined,
       slots: taken,
       room,
     });
+    if (!delivered) {
+      await deleteConnection(room, connectionId);
+      return { statusCode: 200, body: "gone" };
+    }
 
     await broadcast(client, room, connectionId, {
       type: "status",
