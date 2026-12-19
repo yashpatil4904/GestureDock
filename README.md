@@ -220,6 +220,59 @@ SAM CLI builds and deploys the room stack.
 
 Same-Wi-Fi play uses the LAN bridge, so both pads stay at the local send rate. The AWS path is the one that makes the project usable when the phone and the PC are on different networks. A phone browser can join with only the room code.
 
+---
+
+## Deployment decisions
+
+Each technology below is listed with the job that fails without it, then the reason this option is the one GestureDock ships.
+
+### Where the session runs
+
+| Tech | Necessity | Chosen over | Why this one |
+|---|---|---|---|
+| Windows desktop host | The game can read a controller only on the PC where the game is running. Without the host, the phone has nowhere to send pad frames, and Windows has no virtual pad. | A cloud machine that tries to drive the game | A remote server cannot plug an Xbox controller into the player's Windows session. The desktop creates one ViGEm target per player and writes the frames there. |
+| LAN WebSocket | Same-Wi-Fi play needs a path from the phone to that PC. Without the LAN bridge, every local session would depend on the public internet. | Sending every same-room session through AWS | A pad stream is about 50 updates a second. A direct socket to the PC keeps that rate on the local network. |
+| AWS room relay | A phone on mobile data, or on another network, cannot open the PC's `192.168.x.x` address. Without a public meeting point, that phone cannot reach the host. | Port forwarding, a home public IP, or a tunnel on the player's router | A home PC sits behind NAT. The PC dials out to API Gateway, and the phone joins the same room with the code on screen. |
+| One room code | Both phones and the desktop have to agree on the same session. Two different codes would split LAN play and cloud play into separate rooms. | Separate LAN codes and cloud codes | The LAN pairing code and the cloud room id are the same value, so both phones land in one two-slot session. |
+
+### AWS services
+
+| Tech | Necessity | Chosen over | Why this one |
+|---|---|---|---|
+| **Amplify Hosting** | The phone controller needs a public HTTPS page. iPhone motion sensors require that secure origin, and a phone away from the PC Wi-Fi cannot load the LAN page. Without Amplify, off-network browser play and trusted iPhone sensor access have no public page. | Serving the controller only from the PC, or using S3 website hosting alone | The PC page is a LAN address with a self-signed certificate. Amplify publishes the static React build on public HTTPS in `ap-south-1`. S3 stores the large downloads; Amplify hosts this browser app. |
+| **API Gateway WebSocket** | The off-LAN path needs a public live socket. The home PC has no address a phone can dial, so both sides must meet at a `wss://` endpoint. Without it, cloud phones cannot deliver `pad_state` to the desktop. | REST polling, or a WebSocket server on EC2 | A held button or stick has to arrive while the player is holding it. Polling waits between updates. An EC2 socket server would stay up between sessions and need its own TLS and scaling. API Gateway keeps one managed connection per phone and per desktop, and routes on the message `action`. |
+| **Lambda** | Something has to accept `join`, check that the desktop is in the room, assign P1 or P2, and forward each frame to the other sockets. API Gateway does not do that room logic by itself. | An always-on EC2 or ECS relay | Each event is a short lookup and a post. Lambda runs that work per message. The functions use Node.js 20, a 10 second timeout, and 512 MB, because two phones at the cloud send rate dropped connections at 128 MB. |
+| **DynamoDB** | The host and the phones connect on separate Lambda invocations. Those invocations need one shared record of who is in the room, which connection id belongs to whom, and which slot is taken. Without that store, the relay cannot find the desktop or keep P1 and P2 apart. | Room state in Lambda memory, or RDS | Lambda memory is not shared across invocations. RDS would add a database server for a small room record. DynamoDB on-demand stores the room, and TTL clears a dropped phone so a slot does not stay reserved. |
+| **S3** | Players need to download the Windows setup, the driver, the APK, and the installer kit. Those files are too large to treat as source files, and the phone page host is not the download host. Without S3, the public download links have nowhere to live. | Putting the ~96 MB setup exe in the repo, or hosting the binaries inside Amplify | S3 serves the files and the download page over public HTTPS from `gesturedock-phone-690788838329-us-east-1` in `us-east-1`. |
+| **SAM CLI** | The room stack is several AWS resources that must be created together: the API, three Lambdas, IAM, and the table. Without a template deploy, that stack cannot be rebuilt as one unit. | Creating the stack by hand in the console, or adding CDK for this one stack | `sam build` and `sam deploy` publish `infra/aws/template.yaml` as `gesturedock-rooms` in `us-east-1`, stage `prod`. |
+
+The phone page and the room relay run in different regions. Amplify serves the controller from `ap-south-1`. The WebSocket API that carries pad frames runs in `us-east-1`, which is the region of the deployed room stack. The browser loads the UI first, then opens the `us-east-1` socket with the room code.
+
+### Desktop, phone, and packaging
+
+| Tech | Necessity | Chosen over | Why this one |
+|---|---|---|---|
+| **ViGEmBus** and **ViGEmClient** | Games that support a controller read an Xbox-style pad. Without ViGEm, Windows has no virtual Xbox 360 device for the phone to drive, and a second phone cannot become Player 2. | Keyboard and mouse injection as the main output, or vJoy | An Xbox 360 target shows up as the controller those games already understand. Two targets give two players. Keyboard injection stays as a companion for browser racers that ignore pad triggers, and as a fallback when ViGEm is missing. |
+| **Electron** | The host must load the ViGEm library, listen on the LAN ports, inject keys, and show the pairing window. A browser tab cannot open those local devices or bind those servers. | A browser-only host | Electron packages the Node host and the React panel as one Windows app. |
+| **electron-builder** | A player installing the host needs a setup exe or a portable exe. Without a packaged build, the host runs only from the source repo. | Asking players to install Node and run the repo | The builder produces `GestureDock-Setup-0.1.0.exe` and the portable exe that the download page serves. |
+| **React and Vite** | The phone and the desktop both need a controller UI, and the phone UI has to be a static build for the LAN server, Amplify, and the APK. | A separate UI stack for each surface | Vite produces the phone bundle that every phone path ships. |
+| **Capacitor** | The Android app needs camera scan, keep-awake, and a foreground notification. The browser page cannot hold the session after the screen turns off. | A second Android UI in Kotlin | Capacitor wraps the same React controller. Browser play on Android still works without the APK. |
+| **Safari on iPhone** | iOS grants motion access only after a tap on an HTTPS page. Gyro, tilt, and Blender on iPhone need that path. | An iOS App Store build | Safari on the Amplify page, or on the PC HTTPS sensor address, can request Motion & Orientation. |
+| **pnpm workspace** and **`packages/protocol`** | The phone, the relay, and the desktop must use the same `pad_state` and `playerSlot` fields. A mismatch would send frames the host cannot apply to the right pad. | Separate repos with copied message types | One workspace keeps the protocol package as the shared contract. |
+| **Local `ws` bridge** | Same-Wi-Fi phones need a socket on the PC. iPhone sensors on that network also need the local HTTPS server. | Using the AWS room for every session | The desktop serves the phone page and the socket on `47832`, and HTTPS on `47831`. AWS remains the path for a phone that cannot reach those ports. |
+
+### What gets deployed, and what stays local
+
+| Artifact | How it is published | Where it runs |
+|---|---|---|
+| Phone controller | Vite build uploaded to Amplify | Player's browser |
+| Android APK | Capacitor debug build uploaded to S3 | Android phone |
+| Room relay | SAM stack `gesturedock-rooms` | API Gateway, Lambda, DynamoDB in `us-east-1` |
+| Windows host | electron-builder output uploaded to S3 | The PC running the game |
+| LAN bridge | Built into the desktop app | Ports `47831` and `47832` on that PC |
+
+A phone UI change reaches Amplify after the Amplify upload. The same change reaches the LAN page when the desktop serves the new build, and reaches the APK after that APK is rebuilt and reinstalled. A relay change reaches players after `sam deploy`. The desktop installer changes after a new electron-builder output is uploaded to S3.
+
 ### Why this architecture keeps two gamepads fluent
 
 A gamepad stream is a continuous state update, about 50 times a second per phone. Two phones means two independent streams. The design keeps those streams separate from the phone all the way to XInput.
