@@ -8,6 +8,7 @@ import {
 } from "@gesturedock/protocol";
 import {
   PhoneBridge,
+  canUseLocalBridgeFromPage,
   readQueryParams,
   type BridgeState,
   type SlotPreference,
@@ -21,6 +22,7 @@ import { TiltLandscapeShell } from "./controller/TiltLandscapeShell";
 import { emptyButtons } from "./controller/types";
 import { WheelMode } from "./controller/WheelMode";
 import { isNativeApp, prepareNativeShell } from "./native";
+import markUrl from "./mark.svg";
 import {
   deviceOrientationToQuat,
   matchQuatHemisphere,
@@ -44,6 +46,14 @@ import {
 
 const PAD_HZ = 50;
 const MIN_INTERVAL_MS = 1000 / PAD_HZ;
+const CLOUD_MIN_INTERVAL_MS = 50;
+const CLOUD_HEARTBEAT_MS = 200;
+
+function shouldJoinCloud(ws: string): boolean {
+  if (ws.trim()) return false;
+  if (isNativeApp()) return true;
+  return !canUseLocalBridgeFromPage();
+}
 const IDENTITY_QUAT: Quat = { w: 1, x: 0, y: 0, z: 0 };
 
 export function App() {
@@ -72,6 +82,7 @@ export function App() {
   const [buttons, setButtons] = useState<PadButtons>(emptyButtons);
 
   const bridgeRef = useRef<PhoneBridge | null>(null);
+  const sendPadNowRef = useRef<() => void>(() => undefined);
   const latestAngles = useRef(angles);
   const lastSentAt = useRef(0);
   const zeroRef = useRef<{ alpha: number; beta: number; gamma: number } | null>(null);
@@ -85,6 +96,9 @@ export function App() {
   const leftTriggerRef = useRef(0);
   const rightTriggerRef = useRef(0);
   const buttonsRef = useRef<PadButtons>(emptyButtons());
+  const leftStickRef = useRef({ x: 0, y: 0 });
+  const rightStickRef = useRef({ x: 0, y: 0 });
+  const padDirtyRef = useRef(false);
   const stateRef = useRef({
     mode,
     left,
@@ -96,9 +110,6 @@ export function App() {
     calibrated,
   });
 
-  leftTriggerRef.current = leftTrigger;
-  rightTriggerRef.current = rightTrigger;
-  buttonsRef.current = buttons;
   playerSlotRef.current = playerSlot;
 
   stateRef.current = {
@@ -106,9 +117,9 @@ export function App() {
     left,
     right,
     wheel: wheelLiveRef.current,
-    leftTrigger,
-    rightTrigger,
-    buttons,
+    leftTrigger: leftTriggerRef.current,
+    rightTrigger: rightTriggerRef.current,
+    buttons: buttonsRef.current,
     calibrated,
   };
   const linked = bridgeState === "linked";
@@ -158,7 +169,9 @@ export function App() {
     const boot = window.setTimeout(() => {
       if (bridgeRef.current !== bridge) return;
       if (!initial.code) return;
-      if (isRemoteHostedUi() && !initial.ws) {
+      wantSessionRef.current = true;
+      bridge.setAutoReconnect(true);
+      if (shouldJoinCloud(initial.ws)) {
         bridge.connectCloud(initial.code, initial.slot);
       } else {
         bridge.connect(initial.ws, initial.code, initial.slot);
@@ -213,13 +226,20 @@ export function App() {
   }, [linked]);
 
   useEffect(() => {
-    if (!linked) return;
+    if (!linked) {
+      sendPadNowRef.current = () => undefined;
+      return;
+    }
 
-    const id = window.setInterval(() => {
+    const sendPad = () => {
       const now = performance.now();
-      if (now - lastSentAt.current < MIN_INTERVAL_MS) return;
+      const cloud = bridgeRef.current?.transportMode === "cloud";
+      if (cloud && now - lastSentAt.current < CLOUD_MIN_INTERVAL_MS) {
+        padDirtyRef.current = true;
+        return;
+      }
       lastSentAt.current = now;
-
+      padDirtyRef.current = false;
       const s = stateRef.current;
       const zero = zeroRef.current;
       const sample = latestAngles.current;
@@ -286,10 +306,10 @@ export function App() {
         return;
       }
 
-      let leftX = s.left.x;
-      let leftY = s.left.y;
-      let rightX = s.right.x;
-      let rightY = s.right.y;
+      let leftX = leftStickRef.current.x;
+      let leftY = leftStickRef.current.y;
+      let rightX = rightStickRef.current.x;
+      let rightY = rightStickRef.current.y;
       const wheelVal = wheelLiveRef.current;
       const lt = leftTriggerRef.current;
       const rt = rightTriggerRef.current;
@@ -324,9 +344,24 @@ export function App() {
         buttons: btns,
         playerSlot: slot,
       });
+    };
+
+    sendPadNowRef.current = sendPad;
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const cloud = bridgeRef.current?.transportMode === "cloud";
+      const minGap = cloud ? CLOUD_MIN_INTERVAL_MS : MIN_INTERVAL_MS;
+      if (now - lastSentAt.current < minGap) return;
+      // Cloud relay is one Lambda per frame. Idle 50 Hz floods time out the room
+      // and drop the socket; keep a slower heartbeat and send immediately on input.
+      if (cloud && now - lastSentAt.current < CLOUD_HEARTBEAT_MS && !padDirtyRef.current) return;
+      sendPad();
     }, MIN_INTERVAL_MS);
 
-    return () => window.clearInterval(id);
+    return () => {
+      sendPadNowRef.current = () => undefined;
+      window.clearInterval(id);
+    };
   }, [linked, sensorsOn]);
 
   async function enableSensors() {
@@ -351,8 +386,8 @@ export function App() {
     wantSessionRef.current = true;
     bridgeRef.current?.setAutoReconnect(true);
     bridgeRef.current?.setSlotPreference(slotPref);
-    // Amplify or APK with no PC address → cloud (desktop must show cloud room linked).
-    if ((isRemoteHostedUi() || isNativeApp()) && !wsHost.trim()) {
+    // Room code alone joins the cloud room unless this page can open the desktop bridge.
+    if (shouldJoinCloud(wsHost)) {
       bridgeRef.current?.connectCloud(code, slotPref);
       setDetail("Joining cloud room…");
       return;
@@ -445,10 +480,15 @@ export function App() {
     // Clear held controls when switching layouts
     setLeft({ x: 0, y: 0 });
     setRight({ x: 0, y: 0 });
+    leftStickRef.current = { x: 0, y: 0 };
+    rightStickRef.current = { x: 0, y: 0 };
     wheelLiveRef.current = 0;
     setLeftTrigger(0);
     setRightTrigger(0);
+    leftTriggerRef.current = 0;
+    rightTriggerRef.current = 0;
     setButtons(emptyButtons());
+    buttonsRef.current = emptyButtons();
     // Lock is applied in the mode effect (user gesture from this tap helps iOS/Android).
     if (next === "gyro") {
       void lockLandscapeForTilt();
@@ -464,7 +504,23 @@ export function App() {
   }
 
   function setButton(key: keyof PadButtons, down: boolean) {
-    setButtons((prev) => ({ ...prev, [key]: down }));
+    const next = { ...buttonsRef.current, [key]: down };
+    buttonsRef.current = next;
+    setButtons(next);
+    padDirtyRef.current = true;
+    sendPadNowRef.current();
+  }
+
+  function setTrigger(side: "left" | "right", value: number) {
+    if (side === "left") {
+      leftTriggerRef.current = value;
+      setLeftTrigger(value);
+    } else {
+      rightTriggerRef.current = value;
+      setRightTrigger(value);
+    }
+    padDirtyRef.current = true;
+    sendPadNowRef.current();
   }
 
   const zero = zeroRef.current;
@@ -499,7 +555,7 @@ export function App() {
         <div className="pair-grid" aria-hidden />
         <div className="pair-card">
           <div className="pair-brand">
-            <span className="pair-mark" aria-hidden />
+            <img className="pair-mark" src={markUrl} alt="" />
             <div>
               <div className="brand-mini">GestureDock</div>
               <p>Phone controller</p>
@@ -647,12 +703,20 @@ export function App() {
               buttons={buttons}
               leftTrigger={leftTrigger}
               rightTrigger={rightTrigger}
-              onLeft={(x, y) => setLeft({ x, y })}
-              onRight={(x, y) => setRight({ x, y })}
+              onLeft={(x, y) => {
+                leftStickRef.current = { x, y };
+                setLeft({ x, y });
+                padDirtyRef.current = true;
+                sendPadNowRef.current();
+              }}
+              onRight={(x, y) => {
+                rightStickRef.current = { x, y };
+                setRight({ x, y });
+                padDirtyRef.current = true;
+                sendPadNowRef.current();
+              }}
               onButton={setButton}
-              onTrigger={(side, value) =>
-                side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
-              }
+              onTrigger={setTrigger}
               onSelectMode={selectMode}
             />
           ) : null}
@@ -663,10 +727,9 @@ export function App() {
               buttons={buttons}
               onWheel={(v) => {
                 wheelLiveRef.current = v;
+                padDirtyRef.current = true;
               }}
-              onTrigger={(side, value) =>
-                side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
-              }
+              onTrigger={setTrigger}
               onButton={setButton}
             />
           ) : null}
@@ -680,9 +743,7 @@ export function App() {
               leftTrigger={leftTrigger}
               rightTrigger={rightTrigger}
               onButton={setButton}
-              onTrigger={(side, value) =>
-                side === "left" ? setLeftTrigger(value) : setRightTrigger(value)
-              }
+              onTrigger={setTrigger}
               onCalibrate={calibrate}
             />
           ) : null}
@@ -732,6 +793,7 @@ export function App() {
                     void setSessionKeepAlive(false);
                     bridgeRef.current?.disconnect();
                     setPlayerSlot(null);
+                    setDetail("");
                     setShowSettings(false);
                   }}
                 >

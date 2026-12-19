@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PadButtons } from "@gesturedock/protocol";
 import { HoldButton } from "./HoldButton";
 import {
+  type LayoutOrientation,
   type WheelLayout,
   type WheelWidgetId,
+  layoutOrientation,
   loadWheelLayout,
   resetWheelLayout,
   saveWheelLayout,
@@ -37,8 +39,11 @@ export function WheelMode({
   onButton,
 }: WheelModeProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [layout, setLayout] = useState<WheelLayout>(() => loadWheelLayout());
+  const [orientation, setOrientation] = useState<LayoutOrientation>(() => layoutOrientation());
+  const [layout, setLayout] = useState<WheelLayout>(() => loadWheelLayout(layoutOrientation()));
   const [editing, setEditing] = useState(false);
+  const orientationRef = useRef(orientation);
+  orientationRef.current = orientation;
   const [display, setDisplay] = useState(0);
 
   const dragging = useRef(false);
@@ -63,6 +68,23 @@ export function WheelMode({
   } | null>(null);
 
   onWheelRef.current = onWheel;
+
+  useEffect(() => {
+    const sync = () => {
+      const next = layoutOrientation();
+      setOrientation((prev) => {
+        if (prev === next) return prev;
+        setLayout(loadWheelLayout(next));
+        return next;
+      });
+    };
+    window.addEventListener("resize", sync);
+    window.addEventListener("orientationchange", sync);
+    return () => {
+      window.removeEventListener("resize", sync);
+      window.removeEventListener("orientationchange", sync);
+    };
+  }, []);
 
   useEffect(() => {
     const tick = (now: number) => {
@@ -102,7 +124,7 @@ export function WheelMode({
           h,
         },
       };
-      saveWheelLayout(next);
+      saveWheelLayout(next, orientationRef.current);
       return next;
     });
   }, []);
@@ -127,26 +149,43 @@ export function WheelMode({
       startX: e.clientX,
       startY: e.clientY,
     };
-    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-  };
-
-  const onRootPointerMove = (e: React.PointerEvent) => {
-    const drag = editDrag.current;
-    const root = rootRef.current;
-    if (!editing || !drag || !root) return;
-    const rect = root.getBoundingClientRect();
-    const dx = ((e.clientX - drag.startX) / rect.width) * 100;
-    const dy = ((e.clientY - drag.startY) / rect.height) * 100;
-    if (drag.mode === "move") {
-      updatePose(drag.id, { x: drag.ox + dx, y: drag.oy + dy });
-    } else {
-      updatePose(drag.id, { w: drag.ow + dx, h: drag.oh + dy });
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      /* Window listeners keep the drag alive if capture is unavailable. */
     }
   };
 
-  const endEditDrag = () => {
-    editDrag.current = null;
-  };
+  const editingWheelRef = useRef(editing);
+  editingWheelRef.current = editing;
+
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const drag = editDrag.current;
+      const root = rootRef.current;
+      if (!editingWheelRef.current || !drag || !root) return;
+      const rect = root.getBoundingClientRect();
+      if (rect.width < 8 || rect.height < 8) return;
+      const dx = ((e.clientX - drag.startX) / rect.width) * 100;
+      const dy = ((e.clientY - drag.startY) / rect.height) * 100;
+      if (drag.mode === "move") {
+        updatePose(drag.id, { x: drag.ox + dx, y: drag.oy + dy });
+      } else {
+        updatePose(drag.id, { w: drag.ow + dx, h: drag.oh + dy });
+      }
+    };
+    const onUp = () => {
+      editDrag.current = null;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [updatePose]);
 
   const styleFor = (id: WheelWidgetId): React.CSSProperties => {
     const p = layout[id];
@@ -170,9 +209,6 @@ export function WheelMode({
       ref={rootRef}
       className={`mode-wheel-board ${editing ? "is-editing" : ""}`}
       onContextMenu={(e) => e.preventDefault()}
-      onPointerMove={onRootPointerMove}
-      onPointerUp={endEditDrag}
-      onPointerCancel={endEditDrag}
     >
       <div className="gpw gpw-edit" style={styleFor("edit")}>
         <button
@@ -193,7 +229,7 @@ export function WheelMode({
         <button
           type="button"
           className="gpb-chrome gpb-reset"
-          onClick={() => setLayout(resetWheelLayout())}
+          onClick={() => setLayout(resetWheelLayout(orientation))}
         >
           Reset
         </button>
@@ -386,10 +422,18 @@ function EditChrome({
     <div className="wheel-edit-ghost">
       <span>{label}</span>
       <div className="wheel-size-btns">
-        <button type="button" onClick={(e) => { e.stopPropagation(); onShrink(); }}>
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onShrink(); }}
+        >
           −
         </button>
-        <button type="button" onClick={(e) => { e.stopPropagation(); onGrow(); }}>
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onGrow(); }}
+        >
           +
         </button>
       </div>

@@ -17,6 +17,8 @@ import { CloudHost, type CloudHostStatus } from "./cloudHost";
 import { ControllerHost } from "./controllerHost";
 import { getLanIPv4 } from "./lan";
 
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
 let mainWindow: BrowserWindow | null = null;
 let bridge: BridgeServer | null = null;
 let cloudHost: CloudHost | null = null;
@@ -227,7 +229,19 @@ function registerIpc(): void {
   ipcMain.handle("gesturedock:get-controller", () => controller.getStatus());
 }
 
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+}
+
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return;
   registerIpc();
   const padStatus = controller.init();
   createWindow();

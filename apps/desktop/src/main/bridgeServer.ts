@@ -251,11 +251,17 @@ export class BridgeServer {
     await Promise.all([
       new Promise<void>((resolve, reject) => {
         if (!this.httpsServer) return resolve();
-        this.httpsServer.close((err) => (err ? reject(err) : resolve()));
+        this.httpsServer.close((err) => {
+          if (err && (err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(err);
+          else resolve();
+        });
       }),
       new Promise<void>((resolve, reject) => {
         if (!this.cleartextServer) return resolve();
-        this.cleartextServer.close((err) => (err ? reject(err) : resolve()));
+        this.cleartextServer.close((err) => {
+          if (err && (err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(err);
+          else resolve();
+        });
       }),
     ]);
 

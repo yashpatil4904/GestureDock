@@ -24,6 +24,7 @@ export function connSk(connectionId) {
 }
 
 export async function putConnection({ room, connectionId, role, playerSlot, deviceId }) {
+  forgetRoom(room);
   const ttl = Math.floor(Date.now() / 1000) + ROOM_TTL_SECONDS;
   await ddb.send(
     new PutCommand({
@@ -44,6 +45,7 @@ export async function putConnection({ room, connectionId, role, playerSlot, devi
 
 export async function deleteConnection(room, connectionId) {
   if (!room) return;
+  forgetRoom(room);
   await ddb.send(
     new DeleteCommand({
       TableName: TABLE,
@@ -52,15 +54,28 @@ export async function deleteConnection(room, connectionId) {
   );
 }
 
-export async function listRoom(room) {
+const roomCache = new Map();
+const ROOM_CACHE_MS = 750;
+
+export function forgetRoom(room) {
+  if (!room) return;
+  roomCache.delete(roomPk(room));
+}
+
+export async function listRoom(room, { fresh = false } = {}) {
+  const key = roomPk(room);
+  const hit = roomCache.get(key);
+  if (!fresh && hit && Date.now() - hit.at < ROOM_CACHE_MS) return hit.items;
   const res = await ddb.send(
     new QueryCommand({
       TableName: TABLE,
       KeyConditionExpression: "pk = :pk",
-      ExpressionAttributeValues: { ":pk": roomPk(room) },
+      ExpressionAttributeValues: { ":pk": key },
     }),
   );
-  return res.Items ?? [];
+  const items = res.Items ?? [];
+  roomCache.set(key, { at: Date.now(), items });
+  return items;
 }
 
 export function managementClient(event) {

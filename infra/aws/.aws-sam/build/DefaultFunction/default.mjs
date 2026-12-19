@@ -1,5 +1,6 @@
 import {
   broadcast,
+  deleteConnection,
   listRoom,
   managementClient,
   postJson,
@@ -41,11 +42,22 @@ export async function handler(event) {
     const role = body.role === "host" ? "host" : "controller";
     let playerSlot = body.playerSlot === 2 ? 2 : body.playerSlot === 1 ? 1 : null;
 
-    const members = await listRoom(room);
+    const members = await liveMembers(client, room, await listRoom(room, { fresh: true }));
     const controllers = members.filter((m) => m.role === "controller");
     const taken = { 1: false, 2: false };
     for (const m of controllers) {
       if (m.playerSlot === 1 || m.playerSlot === 2) taken[m.playerSlot] = true;
+    }
+
+    if (role === "controller" && !members.some((m) => m.role === "host")) {
+      await postJson(client, connectionId, {
+        type: "hello_ack",
+        ok: false,
+        retry: true,
+        reason: "Desktop is not in this room. Check the code on the PC.",
+        slots: taken,
+      });
+      return { statusCode: 200, body: "no host" };
     }
 
     if (role === "controller") {
@@ -134,4 +146,23 @@ export async function handler(event) {
     hint: 'Send {"action":"join","room":"ABCD","role":"controller","playerSlot":1} or {"action":"relay","room":"ABCD","message":{...}}',
   });
   return { statusCode: 200, body: "ok" };
+}
+
+async function liveMembers(client, room, members) {
+  const live = [];
+  await Promise.all(
+    members.map(async (member) => {
+      try {
+        await postJson(client, member.connectionId, { type: "presence" });
+        live.push(member);
+      } catch (err) {
+        if (err?.$metadata?.httpStatusCode === 410) {
+          await deleteConnection(room, member.connectionId);
+          return;
+        }
+        live.push(member);
+      }
+    }),
+  );
+  return live;
 }

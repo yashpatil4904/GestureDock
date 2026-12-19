@@ -4,6 +4,7 @@ import { ControllerPanel } from "./components/ControllerPanel";
 import { GlowCursor } from "./components/GlowCursor";
 import { LiveStage } from "./components/LiveStage";
 import { PairingPanel } from "./components/PairingPanel";
+import markUrl from "./mark.svg";
 
 const PREVIEW_SNAPSHOT: DesktopSnapshot = {
   port: 47831,
@@ -197,7 +198,7 @@ export function App() {
       <div className="grain" aria-hidden />
       <header className="topbar">
         <div className="brand-lockup">
-          <span className="mark" aria-hidden />
+          <img className="mark" src={markUrl} alt="" />
           <div>
             <div className="brand">GestureDock</div>
             <p className="tagline">{statusLine}</p>

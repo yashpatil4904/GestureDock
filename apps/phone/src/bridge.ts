@@ -26,6 +26,17 @@ export interface BridgeHandlers {
 const RECONNECT_BASE_MS = 800;
 const RECONNECT_MAX_MS = 8000;
 const MAX_RECONNECT_ATTEMPTS = 8;
+const CONNECT_TIMEOUT_MS = 8000;
+
+/** Pages that can open the desktop bridge directly. Everyone else joins by room code. */
+export function canUseLocalBridgeFromPage(): boolean {
+  if (isNativeApp()) return true;
+  if (isRemoteHostedUi()) return false;
+  const { protocol, port } = window.location;
+  if (protocol === "https:" && port === String(DEFAULT_BRIDGE_PORT)) return true;
+  if (protocol === "http:" && !window.isSecureContext) return true;
+  return false;
+}
 
 export class PhoneBridge {
   private socket: WebSocket | null = null;
@@ -40,6 +51,10 @@ export class PhoneBridge {
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
   private intentionalClose = false;
+  private connectTimer: number | null = null;
+  private triedCloudFallback = false;
+  private helloOk = false;
+  private pairingRejected = false;
 
   constructor(handlers: BridgeHandlers = {}) {
     this.handlers = handlers;
@@ -85,8 +100,8 @@ export class PhoneBridge {
       this.transport = "cloud";
       this.lastWsBase = "";
     }
-    // Amplify or native APK with no PC address → cloud room (desktop cloud host).
-    if (!wsBase.trim() && (isRemoteHostedUi() || (isNativeApp() && forceMode !== "local"))) {
+    // Room code with no reachable LAN bridge → cloud room (desktop cloud host).
+    if (!wsBase.trim() && forceMode !== "local" && !canUseLocalBridgeFromPage()) {
       this.transport = "cloud";
     }
     if (forceMode === "local") this.transport = "local";
@@ -94,7 +109,11 @@ export class PhoneBridge {
 
     this.intentionalClose = false;
     this.reconnectAttempt = 0;
+    this.triedCloudFallback = this.transport === "cloud";
+    this.helloOk = false;
+    this.pairingRejected = false;
     this.clearReconnectTimer();
+    this.clearConnectTimer();
     this.openSocket();
   }
 
@@ -107,7 +126,9 @@ export class PhoneBridge {
     this.autoReconnect = false;
     this.intentionalClose = true;
     this.clearReconnectTimer();
+    this.clearConnectTimer();
     this.reconnectAttempt = 0;
+    this.helloOk = false;
     this.assignedSlot = null;
     this.handlers.onSlot?.(null);
     if (this.socket) {
@@ -170,8 +191,12 @@ export class PhoneBridge {
       url.startsWith("ws://") &&
       !isNativeApp()
     ) {
+      if (this.lastCode && !this.triedCloudFallback) {
+        this.fallbackToCloud("This page can’t use the local bridge");
+        return;
+      }
       this.lastError =
-        "HTTPS page can’t use plain ws:// to your PC. Use Amplify cloud connect, or open the desktop QR page.";
+        "This page can’t reach the PC directly. Enter the room code to join through the cloud.";
       this.autoReconnect = false;
       this.handlers.onState?.("error", this.lastError);
       return;
@@ -194,9 +219,11 @@ export class PhoneBridge {
       return;
     }
     this.socket = socket;
+    this.helloOk = false;
+    this.armConnectTimeout(socket);
 
     socket.addEventListener("open", () => {
-      this.reconnectAttempt = 0;
+      this.clearConnectTimer();
       if (this.transport === "cloud") {
         socket.send(
           JSON.stringify({
@@ -233,7 +260,23 @@ export class PhoneBridge {
 
     socket.addEventListener("close", () => {
       if (this.socket === socket) this.socket = null;
+      this.clearConnectTimer();
       if (this.intentionalClose) return;
+
+      if (this.pairingRejected) {
+        this.handlers.onState?.("error", this.lastError || "Pairing rejected");
+        return;
+      }
+
+      if (
+        !this.helloOk &&
+        this.transport === "local" &&
+        this.lastCode &&
+        !this.triedCloudFallback
+      ) {
+        this.fallbackToCloud("LAN bridge did not answer");
+        return;
+      }
 
       if (!this.autoReconnect || this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
         this.autoReconnect = false;
@@ -270,6 +313,8 @@ export class PhoneBridge {
 
     if (msg.type === "hello_ack") {
       if (msg.ok) {
+        this.helloOk = true;
+        this.reconnectAttempt = 0;
         if (msg.playerSlot === 1 || msg.playerSlot === 2) {
           this.assignedSlot = msg.playerSlot;
           this.handlers.onSlot?.(
@@ -280,6 +325,12 @@ export class PhoneBridge {
         this.handlers.onState?.("linked");
       } else {
         this.lastError = typeof msg.reason === "string" ? msg.reason : "Cloud join rejected";
+        if (msg.retry === true && this.autoReconnect) {
+          this.handlers.onState?.("connecting", this.lastError);
+          socket.close();
+          return;
+        }
+        this.pairingRejected = true;
         this.autoReconnect = false;
         this.handlers.onState?.("error", this.lastError);
         this.handlers.onSlot?.(
@@ -305,12 +356,15 @@ export class PhoneBridge {
   private handleProtocolMessage(message: ProtocolMessage, socket: WebSocket): void {
     if (message.type === "hello_ack") {
       if (message.ok) {
+        this.helloOk = true;
+        this.reconnectAttempt = 0;
         if (message.playerSlot === 1 || message.playerSlot === 2) {
           this.assignedSlot = message.playerSlot;
           this.handlers.onSlot?.(message.playerSlot, message.slots);
         }
         this.handlers.onState?.("linked");
       } else {
+        this.pairingRejected = true;
         this.lastError = message.reason ?? "Pairing rejected";
         this.autoReconnect = false;
         this.handlers.onState?.("error", this.lastError);
@@ -324,6 +378,35 @@ export class PhoneBridge {
     }
 
     this.handlers.onMessage?.(message);
+  }
+
+  private fallbackToCloud(reason: string): void {
+    this.triedCloudFallback = true;
+    this.transport = "cloud";
+    this.lastWsBase = "";
+    this.reconnectAttempt = 0;
+    this.handlers.onState?.("connecting", `${reason} — joining cloud room ${this.lastCode}…`);
+    this.openSocket();
+  }
+
+  private armConnectTimeout(socket: WebSocket): void {
+    this.clearConnectTimer();
+    this.connectTimer = window.setTimeout(() => {
+      this.connectTimer = null;
+      if (this.socket !== socket || socket.readyState === WebSocket.OPEN) return;
+      try {
+        socket.close();
+      } catch {
+        // close handler performs fallback or retry
+      }
+    }, CONNECT_TIMEOUT_MS);
+  }
+
+  private clearConnectTimer(): void {
+    if (this.connectTimer != null) {
+      window.clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
   }
 
   private scheduleReconnect(): void {

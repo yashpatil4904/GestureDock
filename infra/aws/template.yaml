@@ -9,7 +9,7 @@ Globals:
   Function:
     Runtime: nodejs20.x
     Timeout: 10
-    MemorySize: 128
+    MemorySize: 512
     Environment:
       Variables:
         TABLE_NAME: !Ref RoomsTable

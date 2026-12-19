@@ -45,6 +45,7 @@ export class CloudHost {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private intentionalClose = false;
+  private lastPadT: Record<PlayerSlot, number> = { 1: 0, 2: 0 };
 
   constructor(handlers: CloudHostHandlers, url = DEFAULT_CLOUD_WS) {
     this.handlers = handlers;
@@ -70,8 +71,20 @@ export class CloudHost {
       this.emitStatus();
       return;
     }
+    if (this.room && this.room !== next && this.connected) {
+      this.sendRaw({
+        action: "relay",
+        room: this.room,
+        message: {
+          type: "hello_ack",
+          ok: false,
+          reason: "Pairing code rotated — reconnect",
+        },
+      });
+    }
     this.room = next;
     this.reconnectAttempt = 0;
+    this.lastPadT = { 1: 0, 2: 0 };
     this.open();
   }
 
@@ -191,6 +204,11 @@ export class CloudHost {
     if (type === "pad_state") {
       const pad = msg as unknown as PadStateMessage;
       const slot: PlayerSlot = pad.playerSlot === 2 ? 2 : 1;
+      const t = typeof pad.t === "number" ? pad.t : 0;
+      const prev = this.lastPadT[slot];
+      // Cloud relays can arrive out of order. Keep the newest frame for this phone.
+      if (t && prev && t < prev && prev - t < 2000) return;
+      if (t) this.lastPadT[slot] = t;
       this.handlers.onPadState(pad, slot);
       return;
     }
