@@ -9,7 +9,8 @@
     "typecheck": "tsc -b --noEmit",
     "preview": "vite preview --host --port 5174",
     "cap:sync": "pnpm build && cap sync",
-    "cap:android": "pnpm cap:sync && cap open android"
+    "cap:android": "pnpm cap:sync && cap open android",
+    "apk:debug": "pnpm cap:sync && node ./scripts/build-debug-apk.mjs"
   },
   "dependencies": {
     "@anuradev/capacitor-background-mode": "^8.2.1",
@@ -20,6 +21,7 @@
     "@capacitor/status-bar": "^9.0.2",
     "@capawesome/capacitor-keep-awake": "^9.0.0",
     "@gesturedock/protocol": "workspace:*",
+    "jsqr": "^1.4.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

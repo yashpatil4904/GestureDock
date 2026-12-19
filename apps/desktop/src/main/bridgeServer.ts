@@ -19,6 +19,8 @@ import {
   type ClientRole,
   type MotionMessage,
   type ObjectOrientMessage,
+  type PadStateMessage,
+  type PlayerSlot,
   type ProtocolMessage,
 } from "@gesturedock/protocol";
 import type { TlsMaterial } from "./certs";
@@ -30,6 +32,7 @@ export interface BridgeSnapshot {
   profileId: string;
   linked: boolean;
   clientCount: number;
+  slots: { 1: boolean; 2: boolean };
 }
 
 export interface OrientPayload {
@@ -47,8 +50,9 @@ export interface OrientPayload {
 
 export interface BridgeServerHandlers {
   onMotion: (motion: MotionMessage) => void;
-  onPadState?: (pad: import("@gesturedock/protocol").PadStateMessage) => void;
+  onPadState?: (pad: PadStateMessage, slot: PlayerSlot) => void;
   onObjectOrient?: (orient: ObjectOrientMessage) => void;
+  onSlotReleased?: (slot: PlayerSlot) => void;
   onSnapshot: (snapshot: BridgeSnapshot) => void;
   onLog?: (line: string) => void;
 }
@@ -57,6 +61,7 @@ interface ClientState {
   deviceId: string;
   paired: boolean;
   role: ClientRole;
+  playerSlot: PlayerSlot | null;
 }
 
 const PHONE_VITE_PORT = 5174;
@@ -102,7 +107,27 @@ export class BridgeServer {
       profileId: this.profileId,
       linked: paired > 0,
       clientCount: paired,
+      slots: this.slotOccupancy(),
     };
+  }
+
+  private slotOccupancy(): { 1: boolean; 2: boolean } {
+    const taken = { 1: false, 2: false };
+    for (const state of this.clients.values()) {
+      if (!state.paired || state.role !== "controller" || !state.playerSlot) continue;
+      taken[state.playerSlot] = true;
+    }
+    return taken;
+  }
+
+  private assignSlot(requested: PlayerSlot | "auto" | undefined): PlayerSlot | null {
+    const taken = this.slotOccupancy();
+    if (requested === 1 || requested === 2) {
+      return taken[requested] ? null : requested;
+    }
+    if (!taken[1]) return 1;
+    if (!taken[2]) return 2;
+    return null;
   }
 
   getOrient(): OrientPayload {
@@ -176,7 +201,12 @@ export class BridgeServer {
   private bindSocketServer(wss: WebSocketServer): void {
     wss.on("connection", (socket, req) => {
       const remote = req.socket.remoteAddress ?? "";
-      this.clients.set(socket, { deviceId: "", paired: false, role: "controller" });
+      this.clients.set(socket, {
+        deviceId: "",
+        paired: false,
+        role: "controller",
+        playerSlot: null,
+      });
       this.handlers.onLog?.(`Socket connected from ${remote || "unknown"}`);
 
       socket.on("message", (data) => {
@@ -187,7 +217,14 @@ export class BridgeServer {
       });
 
       socket.on("close", () => {
+        const leaving = this.clients.get(socket);
         this.clients.delete(socket);
+        if (leaving?.playerSlot) {
+          this.handlers.onSlotReleased?.(leaving.playerSlot);
+          this.handlers.onLog?.(
+            `Player ${leaving.playerSlot} disconnected (${leaving.deviceId.slice(0, 8)}…)`,
+          );
+        }
         this.emitSnapshot();
         this.broadcastStatus();
       });
@@ -295,20 +332,48 @@ export class BridgeServer {
         return;
       }
 
-      state.paired = true;
       state.role = role;
       state.deviceId = message.deviceId;
-      this.send(socket, {
-        type: "hello_ack",
-        ok: true,
-        profileId: this.profileId,
-        profiles: PROFILES.map(({ id, name, category }) => ({ id, name, category })),
-      });
-      this.handlers.onLog?.(
-        role === "host"
-          ? `Host linked (${message.deviceId})`
-          : `Paired phone ${message.deviceId.slice(0, 8)}…`,
-      );
+
+      if (role === "controller") {
+        const slot = this.assignSlot(message.playerSlot);
+        if (!slot) {
+          this.send(socket, {
+            type: "hello_ack",
+            ok: false,
+            reason: "Both Player 1 and Player 2 are taken",
+            slots: this.slotOccupancy(),
+          });
+          this.handlers.onLog?.("Pairing rejected — no free player slot");
+          socket.close();
+          return;
+        }
+        state.paired = true;
+        state.playerSlot = slot;
+        this.send(socket, {
+          type: "hello_ack",
+          ok: true,
+          profileId: this.profileId,
+          profiles: PROFILES.map(({ id, name, category }) => ({ id, name, category })),
+          playerSlot: slot,
+          slots: this.slotOccupancy(),
+        });
+        this.handlers.onLog?.(
+          `Paired phone ${message.deviceId.slice(0, 8)}… as Player ${slot}`,
+        );
+      } else {
+        state.paired = true;
+        state.playerSlot = null;
+        this.send(socket, {
+          type: "hello_ack",
+          ok: true,
+          profileId: this.profileId,
+          profiles: PROFILES.map(({ id, name, category }) => ({ id, name, category })),
+          slots: this.slotOccupancy(),
+        });
+        this.handlers.onLog?.(`Host linked (${message.deviceId})`);
+      }
+
       this.emitSnapshot();
       this.broadcastStatus();
       return;
@@ -320,6 +385,50 @@ export class BridgeServer {
         ok: false,
         reason: "Send hello first",
       });
+      return;
+    }
+
+    if (message.type === "claim_slot" && state.role === "controller") {
+      const wanted = message.playerSlot;
+      const taken = this.slotOccupancy();
+      const mine = state.playerSlot;
+      if (mine === wanted) {
+        this.send(socket, {
+          type: "hello_ack",
+          ok: true,
+          profileId: this.profileId,
+          playerSlot: wanted,
+          slots: taken,
+        });
+        return;
+      }
+      if (taken[wanted] && mine !== wanted) {
+        this.send(socket, {
+          type: "hello_ack",
+          ok: false,
+          reason: `Player ${wanted} is already taken`,
+          playerSlot: mine ?? undefined,
+          slots: taken,
+        });
+        return;
+      }
+      const previous = state.playerSlot;
+      state.playerSlot = wanted;
+      if (previous && previous !== wanted) {
+        this.handlers.onSlotReleased?.(previous);
+      }
+      this.send(socket, {
+        type: "hello_ack",
+        ok: true,
+        profileId: this.profileId,
+        playerSlot: wanted,
+        slots: this.slotOccupancy(),
+      });
+      this.handlers.onLog?.(
+        `Phone ${state.deviceId.slice(0, 8)}… switched to Player ${wanted}`,
+      );
+      this.emitSnapshot();
+      this.broadcastStatus();
       return;
     }
 
@@ -346,7 +455,8 @@ export class BridgeServer {
     }
 
     if (message.type === "pad_state") {
-      this.handlers.onPadState?.(message);
+      const slot = state.playerSlot ?? message.playerSlot ?? 1;
+      this.handlers.onPadState?.({ ...message, playerSlot: slot }, slot);
       return;
     }
 
@@ -379,6 +489,7 @@ export class BridgeServer {
       linked: this.snapshot.linked,
       profileId: this.profileId,
       clientCount: this.snapshot.clientCount,
+      slots: this.snapshot.slots,
     });
   }
 

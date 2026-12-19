@@ -13,7 +13,7 @@ export function StickViz({ x, y, label }: StickVizProps) {
         <circle cx="50" cy="50" r="46" className="stick-ring" />
         <line x1="50" y1="4" x2="50" y2="96" className="stick-cross" />
         <line x1="4" y1="50" x2="96" y2="50" className="stick-cross" />
-        <circle cx={cx} cy={cy} r="10" className="stick-knob" />
+        <circle cx={cx} cy={cy} r="11" className="stick-knob" />
       </svg>
       <span>{label}</span>
     </div>

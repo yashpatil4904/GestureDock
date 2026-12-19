@@ -1,6 +1,6 @@
 # GestureDock
 
-Your phone becomes a wireless controller for your PC — Blender object rotation, a full on-screen gamepad, a racing wheel, and tilt/gyro steering.
+Your phone becomes a wireless controller for your PC — Blender object rotation, a full on-screen gamepad, a racing wheel, and tilt/gyro steering. Two phones can join as **Player 1** and **Player 2** (separate virtual Xbox pads) for local co-op.
 
 ## What it does
 
@@ -11,7 +11,7 @@ Your phone becomes a wireless controller for your PC — Blender object rotation
 | **Wheel** | Racing: steer + gas/brake + handbrake/nitro |
 | **Gyro (Tilt)** | Tilt to steer; on-screen gas/brake/handbrake/nitro |
 
-Desktop talks to the phone over Wi‑Fi (WebSocket). Game/racing modes feed a **ViGEm** virtual Xbox pad when available, and also inject **keyboard** keys for browser games that ignore gamepad triggers (W / S / Space / N, plus A/D in tilt).
+Desktop talks to the phone over Wi‑Fi (WebSocket). Game/racing modes feed **ViGEm** virtual Xbox pad(s) when available, and also inject **keyboard** keys for browser games that ignore gamepad triggers (W / S / Space / N, plus A/D in tilt — **P1 only** so co-op does not double-tap WASD).
 
 ---
 
@@ -26,6 +26,7 @@ pnpm dev
 2. Phone on the **same Wi‑Fi**: scan the QR (Safari/Chrome) **or** use the Android app.
 3. After **Connect**, pick a mode on the phone (Blender / Gamepad / Wheel / Gyro).
 4. For games: open the game window, click it once (focus), then play.
+5. **Co-op:** second phone → same code → choose **P2** (or Auto). Desktop plugs a second Xbox 360 pad.
 
 ### Windows (ViGEm — required for real gamepad in games)
 
@@ -98,12 +99,23 @@ Hold the phone in **landscape**, tap **ZERO**, tilt to steer.
 
 ---
 
+## Local multiplayer (two phones)
+
+1. Start desktop; both phones scan the same QR / enter the same code.
+2. On the pair screen, pick **P1**, **P2**, or **Auto** (first free slot).
+3. Desktop creates **two** ViGEm Xbox 360 targets — games that support local multiplayer see two pads.
+4. Racing keyboard assist (W/S/Space/N) stays on **Player 1** only.
+5. Settings gear → switch slot if you need to swap P1/P2 without reconnecting.
+
+Party-friendly titles: Smash Karts (2 pads), many itch.io / browser local co-op games that list multiple gamepads.
+
 ## Desktop panel
 
 - **Armed** — phone input is sent to the OS / virtual pad (auto-on for Gamepad / Wheel / Gyro).  
+- **P1 / P2** chips — which slots are live.  
 - **Output** — `vigem`, `vigem+keys` (racing), `fallback-mouse-keys`, or `blender-object`.  
 - Hotkey: **Ctrl+Shift+G** toggle arm.  
-- Stick / trigger meters and button chips show live phone input.
+- Stick / trigger meters and button chips show the focused player’s input.
 
 ---
 
@@ -162,13 +174,28 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 ---
 
+## Cloud rooms (AWS — only when LAN isn’t enough)
+
+**Same Wi‑Fi?** Use the desktop LAN QR. No AWS needed.
+
+**Different network / public HTTPS / hackathon judges?** Use cloud:
+
+| Service | Role | URL |
+|---------|------|-----|
+| Amplify phone UI | HTTPS controller | https://main.duunjfmqs2wdv.amplifyapp.com |
+| API GW WebSocket | Room join + pad relay | `wss://luybaeccig.execute-api.us-east-1.amazonaws.com/prod` |
+| Desktop host | Joins room, drives **local** ViGEm | (Electron — cloud status on pairing panel) |
+
+Flow: phone (Amplify) → AWS room → desktop → ViGEm. Details: [`infra/aws/DEPLOYED.md`](infra/aws/DEPLOYED.md).
+
 ## Workspace
 
 | Path | Role |
 |------|------|
-| `apps/desktop` | Electron host, bridge, ViGEm + keyboard output |
-| `apps/phone` | Capacitor + Vite controller UI |
-| `packages/protocol` | Shared WebSocket protocol + profiles |
+| `apps/desktop` | Electron host, LAN bridge + cloud room host, dual ViGEm |
+| `apps/phone` | Capacitor + Vite UI (LAN bridge or Amplify cloud join) |
+| `packages/protocol` | Shared WebSocket protocol + profiles + player slots |
+| `infra/aws` | SAM: WebSocket room relay (DynamoDB + Lambda) |
 | `addons/gesturedock_blender` | Blender object-orient addon |
 | `apps/desktop/vendor/vigem` | Vendored `ViGEmClient.dll` |
 
@@ -190,7 +217,9 @@ pnpm typecheck        # all packages
 | Symptom | Fix |
 |---------|-----|
 | Game says “No Gamepad Connected” | Install ViGEmBus; restart desktop; check panel says ViGEm; test [gamepad-tester.com](https://gamepad-tester.com) |
-| Desktop lights up, game ignores gas/brake | Browser racer — use **Wheel** or **Gyro**; click the game; keys are W/S/Space/N |
+| Second phone rejected | Both P1 and P2 taken — disconnect one or switch slot in Settings |
+| Only one pad in-game | Confirm both phones show P1/P2; refresh gamepad-tester; some games need a menu “add player” |
+| Desktop lights up, game ignores gas/brake | Browser racer — use **Wheel** or **Gyro**; click the game; keys are W/S/Space/N (P1) |
 | Text selection on buttons | Hard-refresh phone (selection is disabled in CSS) |
 | iOS layout spins in Tilt | Use **Gyro** mode (visual landscape lock); hold landscape; tap ZERO |
 | `pnpm` SecurityError in PowerShell | Use `pnpm.cmd` or set `RemoteSigned` for CurrentUser |

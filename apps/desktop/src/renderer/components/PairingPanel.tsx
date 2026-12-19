@@ -7,8 +7,18 @@ interface PairingPanelProps {
   onRotateCode: () => void;
 }
 
+async function copyText(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function PairingPanel({ snapshot, onRotateCode }: PairingPanelProps) {
-  const [qr, setQr] = useState<string>("");
+  const [qr, setQr] = useState("");
+  const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
     if (!snapshot?.phoneUrl) {
@@ -18,8 +28,8 @@ export function PairingPanel({ snapshot, onRotateCode }: PairingPanelProps) {
     let cancelled = false;
     QRCode.toDataURL(snapshot.phoneUrl, {
       margin: 1,
-      width: 220,
-      color: { dark: "#041018", light: "#e8f7f4" },
+      width: 280,
+      color: { dark: "#08090f", light: "#f4ffe8" },
     }).then((url) => {
       if (!cancelled) setQr(url);
     });
@@ -30,57 +40,88 @@ export function PairingPanel({ snapshot, onRotateCode }: PairingPanelProps) {
 
   if (!snapshot) {
     return (
-      <aside className="panel">
-        <h2>Pairing</h2>
+      <section className="glass pairing">
+        <h2>Pair</h2>
         <p className="muted">Starting bridge…</p>
-      </aside>
+      </section>
     );
   }
 
+  const markCopied = (key: string) => {
+    setCopied(key);
+    window.setTimeout(() => setCopied(null), 1200);
+  };
+
   return (
-    <aside className="panel">
+    <section className="glass pairing">
       <div className="panel-head">
-        <h2>Pair phone</h2>
-        <span className={`link-pill ${snapshot.linked ? "on" : ""}`}>
-          {snapshot.linked ? `Linked · ${snapshot.clientCount}` : "Waiting"}
+        <div>
+          <span className="kicker">Pair</span>
+          <h2>Drop in</h2>
+        </div>
+        <span className={`chip ${snapshot.linked ? "on" : ""}`}>
+          {snapshot.linked
+            ? `P1 ${snapshot.slots[1] ? "on" : "off"} · P2 ${snapshot.slots[2] ? "on" : "off"}`
+            : "Waiting"}
         </span>
       </div>
 
-      <p className="muted">
-        Same Wi‑Fi as this laptop. Scan the QR (HTTPS). On iOS Safari: accept the certificate
-        warning (Show Details → visit this website), then tap Enable sensors and allow Motion &amp;
-        Orientation.
+      <div className="pair-hero">
+        <div className="qr-frame">
+          {qr ? <img src={qr} alt="LAN pairing QR" /> : <div className="qr-skeleton" />}
+        </div>
+        <button
+          type="button"
+          className="code-hero"
+          onClick={() => {
+            void copyText(snapshot.code).then((ok) => {
+              if (ok) markCopied("code");
+            });
+          }}
+        >
+          <span>Room code</span>
+          <strong>{snapshot.code}</strong>
+          <em>{copied === "code" ? "Copied" : "Tap to copy"}</em>
+        </button>
+      </div>
+
+      <div className="pair-chips">
+        <button
+          type="button"
+          className="ghost compact"
+          onClick={() => {
+            void copyText(snapshot.phoneUrl).then((ok) => {
+              if (ok) markCopied("lan");
+            });
+          }}
+        >
+          {copied === "lan" ? "LAN copied" : "Copy LAN"}
+        </button>
+        {snapshot.cloudPhoneUrl ? (
+          <button
+            type="button"
+            className="ghost compact"
+            onClick={() => {
+              void copyText(snapshot.cloudPhoneUrl).then((ok) => {
+                if (ok) markCopied("cloud");
+              });
+            }}
+          >
+            {copied === "cloud" ? "Cloud copied" : "Copy cloud"}
+          </button>
+        ) : null}
+        <button type="button" className="ghost compact" onClick={onRotateCode}>
+          New code
+        </button>
+      </div>
+      {snapshot.cloudError ? <p className="err">{snapshot.cloudError}</p> : null}
+      <p className="muted tiny pair-meta">
+        LAN {snapshot.lanIp}:{snapshot.port}
+        {snapshot.cloudPhoneUrl
+          ? ` · Cloud ${snapshot.cloudLinked ? "linked" : "connecting"}`
+          : ""}
+        {` · APK ws :${snapshot.cleartextPort}`}
       </p>
-
-      <div className="qr-wrap">
-        {qr ? <img src={qr} alt="Pairing QR code" /> : <div className="qr-skeleton" />}
-      </div>
-
-      <div className="code-block">
-        <span>Code</span>
-        <strong>{snapshot.code}</strong>
-      </div>
-
-      <div className="meta-block">
-        <div>
-          <span>LAN HTTPS</span>
-          <code>
-            {snapshot.lanIp}:{snapshot.port}
-          </code>
-        </div>
-        <div>
-          <span>Safari / PWA URL</span>
-          <code className="url">{snapshot.phoneUrl}</code>
-        </div>
-        <div>
-          <span>Native app WebSocket</span>
-          <code className="url">{snapshot.nativeWsUrl}</code>
-        </div>
-      </div>
-
-      <button type="button" className="ghost" onClick={onRotateCode}>
-        New code
-      </button>
-    </aside>
+    </section>
   );
 }

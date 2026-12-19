@@ -45,6 +45,9 @@ export interface MappingProfile {
 
 export type ClientRole = "controller" | "host";
 
+/** Couch co-op: each phone maps to a separate virtual Xbox pad. */
+export type PlayerSlot = 1 | 2;
+
 export type HelloMessage = {
   type: "hello";
   protocolVersion: number;
@@ -52,6 +55,8 @@ export type HelloMessage = {
   deviceId: string;
   /** host = Blender/desktop listener; controller = phone */
   role?: ClientRole;
+  /** Requested pad index; omit or "auto" = first free slot. */
+  playerSlot?: PlayerSlot | "auto";
 };
 
 export type HelloAckMessage = {
@@ -60,6 +65,16 @@ export type HelloAckMessage = {
   reason?: string;
   profileId?: string;
   profiles?: Array<Pick<MappingProfile, "id" | "name" | "category">>;
+  /** Assigned Xbox pad index for this phone (1 or 2). */
+  playerSlot?: PlayerSlot;
+  /** Which slots are currently taken. */
+  slots?: { 1: boolean; 2: boolean };
+};
+
+/** Phone asks to switch Player 1 / Player 2 after pairing. */
+export type ClaimSlotMessage = {
+  type: "claim_slot";
+  playerSlot: PlayerSlot;
 };
 
 export type MotionMessage = {
@@ -84,6 +99,7 @@ export type StatusMessage = {
   linked: boolean;
   profileId: string;
   clientCount: number;
+  slots?: { 1: boolean; 2: boolean };
 };
 
 /** Phone controller layout mode. */
@@ -128,6 +144,8 @@ export type PadStateMessage = {
   /** Steering wheel angle −1…1 (wheel mode). */
   wheel?: number;
   buttons: Partial<PadButtons>;
+  /** Which virtual pad this frame drives (defaults to bridge-assigned slot). */
+  playerSlot?: PlayerSlot;
 };
 
 /**
@@ -159,7 +177,8 @@ export type ProtocolMessage =
   | CalibrateMessage
   | StatusMessage
   | PadStateMessage
-  | ObjectOrientMessage;
+  | ObjectOrientMessage
+  | ClaimSlotMessage;
 
 export const DEFAULT_PAD_BUTTONS: PadButtons = {
   a: false,

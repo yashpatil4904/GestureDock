@@ -4,8 +4,16 @@ import {
   GAMEPAD_PROFILE_ID,
   type PadButtons,
   type PhoneControlMode,
+  type PlayerSlot,
 } from "@gesturedock/protocol";
-import { PhoneBridge, readQueryParams, type BridgeState } from "./bridge";
+import {
+  PhoneBridge,
+  readQueryParams,
+  type BridgeState,
+  type SlotPreference,
+} from "./bridge";
+import { QrScanOverlay } from "./QrScanOverlay";
+import { isRemoteHostedUi, type PairingFromQr } from "./pairingQr";
 import { BlenderMode } from "./controller/BlenderMode";
 import { GamepadMode } from "./controller/GamepadMode";
 import { GyroMode } from "./controller/GyroMode";
@@ -42,6 +50,13 @@ export function App() {
   const initial = useMemo(() => readQueryParams(), []);
   const [code, setCode] = useState(initial.code);
   const [wsHost, setWsHost] = useState(initial.ws);
+  const [slotPref, setSlotPref] = useState<SlotPreference>(initial.slot);
+  const [showQrScan, setShowQrScan] = useState(false);
+  const [playerSlot, setPlayerSlot] = useState<PlayerSlot | null>(null);
+  const [slotOccupancy, setSlotOccupancy] = useState<{ 1: boolean; 2: boolean }>({
+    1: false,
+    2: false,
+  });
   const [bridgeState, setBridgeState] = useState<BridgeState>("idle");
   const [detail, setDetail] = useState("");
   const [sensorsOn, setSensorsOn] = useState(false);
@@ -49,6 +64,7 @@ export function App() {
   const [angles, setAngles] = useState({ alpha: 0, beta: 0, gamma: 0 });
   const [mode, setMode] = useState<PhoneControlMode>("blender");
   const [showSettings, setShowSettings] = useState(false);
+  const playerSlotRef = useRef<PlayerSlot | null>(null);
   const [left, setLeft] = useState({ x: 0, y: 0 });
   const [right, setRight] = useState({ x: 0, y: 0 });
   const [leftTrigger, setLeftTrigger] = useState(0);
@@ -83,6 +99,7 @@ export function App() {
   leftTriggerRef.current = leftTrigger;
   rightTriggerRef.current = rightTrigger;
   buttonsRef.current = buttons;
+  playerSlotRef.current = playerSlot;
 
   stateRef.current = {
     mode,
@@ -105,7 +122,12 @@ export function App() {
         if (state === "linked") {
           wantSessionRef.current = true;
           bridge.setAutoReconnect(true);
-          setDetail("Connected — screen can sleep; stays live until Disconnect");
+          const slot = bridge.playerSlot;
+          setDetail(
+            slot
+              ? `Connected as Player ${slot} — stays live until Disconnect`
+              : "Connected — screen can sleep; stays live until Disconnect",
+          );
           setShowSettings(false);
           bridge.send({ type: "profile_select", profileId: BLENDER_NAV_PROFILE_ID });
           void (async () => {
@@ -118,18 +140,33 @@ export function App() {
         } else if (state === "idle" || state === "error") {
           // Do NOT clear keep-alive here — sleep often drops the socket briefly.
           // Keep-alive ends only on explicit Disconnect.
+          if (state === "idle") setPlayerSlot(null);
           if (message) setDetail(message);
         }
+      },
+      onSlot: (slot, occupancy) => {
+        setPlayerSlot(slot);
+        if (occupancy) setSlotOccupancy(occupancy);
       },
       onMessage: () => undefined,
     });
     bridgeRef.current = bridge;
+    bridge.setSlotPreference(initial.slot);
 
-    if (initial.code) {
-      bridge.connect(initial.ws, initial.code);
-    }
+    // StrictMode remounts immediately; delay auto-connect so the first
+    // handshake is not closed before it opens.
+    const boot = window.setTimeout(() => {
+      if (bridgeRef.current !== bridge) return;
+      if (!initial.code) return;
+      if (isRemoteHostedUi() && !initial.ws) {
+        bridge.connectCloud(initial.code, initial.slot);
+      } else {
+        bridge.connect(initial.ws, initial.code, initial.slot);
+      }
+    }, 0);
 
     return () => {
+      window.clearTimeout(boot);
       void unlockOrientation();
       wantSessionRef.current = false;
       bridge.setAutoReconnect(false);
@@ -197,6 +234,8 @@ export function App() {
       const rel = zero ? unwrapRelative(rawRel, prevRelRef.current) : rawRel;
       if (zero) prevRelRef.current = rel;
 
+      const slot = playerSlotRef.current ?? undefined;
+
       if (s.mode === "blender") {
         bridgeRef.current?.send({
           type: "pad_state",
@@ -209,6 +248,7 @@ export function App() {
           leftTrigger: 0,
           rightTrigger: 0,
           buttons: emptyButtons(),
+          playerSlot: slot,
         });
         // Continuous device quat → remapped object axes (tip→X tilt→Y twist→Z)
         const zeroQ = zeroQuatRef.current;
@@ -282,6 +322,7 @@ export function App() {
         rightTrigger: rt,
         wheel: wheelVal,
         buttons: btns,
+        playerSlot: slot,
       });
     }, MIN_INTERVAL_MS);
 
@@ -304,12 +345,71 @@ export function App() {
 
   function connect() {
     if (!code.trim()) {
-      setDetail("Enter pairing code");
+      setDetail("Enter pairing / room code");
       return;
     }
     wantSessionRef.current = true;
     bridgeRef.current?.setAutoReconnect(true);
-    bridgeRef.current?.connect(wsHost, code);
+    bridgeRef.current?.setSlotPreference(slotPref);
+    // Amplify or APK with no PC address → cloud (desktop must show cloud room linked).
+    if ((isRemoteHostedUi() || isNativeApp()) && !wsHost.trim()) {
+      bridgeRef.current?.connectCloud(code, slotPref);
+      setDetail("Joining cloud room…");
+      return;
+    }
+    bridgeRef.current?.connect(wsHost, code, slotPref);
+  }
+
+  function applyQrResult(result: PairingFromQr) {
+    setShowQrScan(false);
+    const nextCode = (result.code || code).trim().toUpperCase();
+    const nextSlot = result.slot ?? slotPref;
+    if (result.code) setCode(result.code);
+    if (result.slot) setSlotPref(result.slot);
+
+    // Amplify: cloud join with code from QR.
+    if (isRemoteHostedUi()) {
+      if (!nextCode) {
+        setDetail("QR missing pairing code");
+        return;
+      }
+      wantSessionRef.current = true;
+      bridgeRef.current?.setAutoReconnect(true);
+      bridgeRef.current?.setSlotPreference(nextSlot);
+      bridgeRef.current?.connectCloud(nextCode, nextSlot);
+      setDetail("QR → cloud room…");
+      return;
+    }
+
+    // Native APK: QR → cleartext ws://PC:47832 (not self-signed wss).
+    if (result.ws) setWsHost(result.ws);
+    if (!nextCode) {
+      setDetail("QR missing pairing code");
+      return;
+    }
+    if (isNativeApp() && !result.ws) {
+      // Bare code in QR → cloud
+      wantSessionRef.current = true;
+      bridgeRef.current?.setAutoReconnect(true);
+      bridgeRef.current?.setSlotPreference(nextSlot);
+      bridgeRef.current?.connectCloud(nextCode, nextSlot);
+      setDetail("QR code → cloud room…");
+      return;
+    }
+    wantSessionRef.current = true;
+    bridgeRef.current?.setAutoReconnect(true);
+    bridgeRef.current?.setSlotPreference(nextSlot);
+    bridgeRef.current?.connect(result.ws || wsHost, nextCode, nextSlot, "local");
+    setDetail(
+      isNativeApp()
+        ? `QR → LAN ${result.ws || "bridge"}…`
+        : "QR scanned — connecting…",
+    );
+  }
+
+  function switchSlot(next: PlayerSlot) {
+    setSlotPref(next);
+    bridgeRef.current?.claimSlot(next);
   }
 
   function calibrate() {
@@ -394,15 +494,42 @@ export function App() {
 
   if (!linked) {
     return (
-      <div className="pair-screen">
+      <div className={`pair-screen ${bridgeState === "connecting" ? "is-connecting" : ""}`}>
+        <div className="pair-aurora" aria-hidden />
+        <div className="pair-grid" aria-hidden />
         <div className="pair-card">
-          <div className="brand-mini">GestureDock</div>
-          <h1>Connect for Blender</h1>
+          <div className="pair-brand">
+            <span className="pair-mark" aria-hidden />
+            <div>
+              <div className="brand-mini">GestureDock</div>
+              <p>Phone controller</p>
+            </div>
+            <span className={`pair-status ${bridgeState === "connecting" ? "hot" : ""}`}>
+              {bridgeState === "connecting" ? "LINKING" : "READY"}
+            </span>
+          </div>
+          <h1>Connect your phone</h1>
           {!isSensorSecureContext() ? (
             <p className="warn">Open via desktop HTTPS QR for iOS sensors.</p>
           ) : null}
+          {isRemoteHostedUi() ? (
+            <p className="hint">
+              <strong>Cloud mode:</strong> enter the desktop room code (or Scan QR). Desktop must
+              show cloud room “linked”. Same Wi‑Fi? Prefer the LAN QR on the PC instead.
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="qr-scan-btn"
+            onClick={() => {
+              setDetail("");
+              setShowQrScan(true);
+            }}
+          >
+            Scan QR
+          </button>
           <label>
-            Code
+            {isRemoteHostedUi() ? "Room code" : "Code"}
             <input
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}
@@ -410,14 +537,39 @@ export function App() {
               autoCapitalize="characters"
             />
           </label>
-          <label>
-            Desktop address
-            <input
-              value={wsHost}
-              onChange={(e) => setWsHost(e.target.value)}
-              placeholder="auto from QR"
-            />
-          </label>
+          {!isRemoteHostedUi() ? (
+            <label>
+              {isNativeApp() ? "PC LAN IP (optional)" : "Desktop address"}
+              <input
+                value={wsHost}
+                onChange={(e) => setWsHost(e.target.value)}
+                placeholder={
+                  isNativeApp()
+                    ? "blank = cloud · or 192.168.x.x from desktop"
+                    : "auto from QR"
+                }
+              />
+            </label>
+          ) : null}
+          <div className="slot-picker" role="group" aria-label="Player slot">
+            <span className="slot-picker-label">Player</span>
+            {(
+              [
+                ["auto", "Auto"],
+                [1, "P1"],
+                [2, "P2"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={String(id)}
+                type="button"
+                className={slotPref === id ? "active" : ""}
+                onClick={() => setSlotPref(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="pair-actions">
             <button type="button" className="primary" onClick={connect}>
               {bridgeState === "connecting" ? "Connecting…" : "Connect"}
@@ -428,11 +580,16 @@ export function App() {
           </div>
           {detail ? <p className="hint">{detail}</p> : null}
           <p className="hint">
-            After connect: Calibrate → Blender GestureDock → Start. Stays live until
-            Disconnect (Android: allow notification for background).
-            {isNativeApp() ? " Native WS :47832." : null}
+            {isNativeApp()
+              ? "APK: Scan desktop QR (LAN) or enter room code only (cloud). Desktop must be running."
+              : isRemoteHostedUi()
+                ? "Cloud: Amplify → AWS room → your PC (ViGEm). Two phones = P1 + P2."
+                : "LAN: scan desktop QR or type the code. Two phones = P1 + P2 co-op."}
           </p>
         </div>
+        {showQrScan ? (
+          <QrScanOverlay onResult={applyQrResult} onCancel={() => setShowQrScan(false)} />
+        ) : null}
       </div>
     );
   }
@@ -468,6 +625,7 @@ export function App() {
             <button type="button" className="hud-gear" onClick={() => setShowSettings(true)}>
               ⚙
             </button>
+            {playerSlot ? <span className="hud-slot">P{playerSlot}</span> : null}
             <span className="hud-live">LIVE</span>
           </div>
         ) : null}
@@ -533,8 +691,31 @@ export function App() {
         {showSettings ? (
           <div className="settings-overlay" onClick={() => setShowSettings(false)}>
             <div className="settings-sheet" onClick={(e) => e.stopPropagation()}>
+              <p className="brand-mini">GestureDock</p>
               <h2>Session</h2>
-              <p className="hint">{detail || "Connected to desktop"}</p>
+              <p className="hint">
+                {detail || "Connected to desktop"}
+                {playerSlot ? ` · You are Player ${playerSlot}` : ""}
+              </p>
+              <div className="slot-picker in-sheet" role="group" aria-label="Switch player">
+                <span className="slot-picker-label">Switch</span>
+                <button
+                  type="button"
+                  className={playerSlot === 1 ? "active" : ""}
+                  disabled={slotOccupancy[1] && playerSlot !== 1}
+                  onClick={() => switchSlot(1)}
+                >
+                  P1
+                </button>
+                <button
+                  type="button"
+                  className={playerSlot === 2 ? "active" : ""}
+                  disabled={slotOccupancy[2] && playerSlot !== 2}
+                  onClick={() => switchSlot(2)}
+                >
+                  P2
+                </button>
+              </div>
               <div className="pair-actions">
                 <button type="button" className="secondary" onClick={enableSensors}>
                   Enable sensors
@@ -550,6 +731,7 @@ export function App() {
                     bridgeRef.current?.setAutoReconnect(false);
                     void setSessionKeepAlive(false);
                     bridgeRef.current?.disconnect();
+                    setPlayerSlot(null);
                     setShowSettings(false);
                   }}
                 >

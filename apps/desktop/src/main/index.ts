@@ -8,15 +8,20 @@ import {
   isControllerProfile,
   type MotionMessage,
   type PadStateMessage,
+  type PlayerSlot,
 } from "@gesturedock/protocol";
 import { BridgeServer, type BridgeSnapshot } from "./bridgeServer";
 import { loadOrCreateDevCerts } from "./certs";
+import { cloudPhoneUrl, DEFAULT_CLOUD_WS } from "./cloudConfig";
+import { CloudHost, type CloudHostStatus } from "./cloudHost";
 import { ControllerHost } from "./controllerHost";
 import { getLanIPv4 } from "./lan";
 
 let mainWindow: BrowserWindow | null = null;
 let bridge: BridgeServer | null = null;
+let cloudHost: CloudHost | null = null;
 let latestSnapshot: BridgeSnapshot | null = null;
+let latestCloud: CloudHostStatus | null = null;
 const controller = new ControllerHost();
 
 function phonePairUrl(code: string, lanIp: string, bridgePort: number): string {
@@ -29,11 +34,16 @@ function nativeWsUrl(lanIp: string, cleartextPort: number): string {
 
 function enrichSnapshot(snapshot: BridgeSnapshot) {
   const lanIp = getLanIPv4();
+  const cloud = latestCloud ?? cloudHost?.getStatus() ?? null;
   return {
     ...snapshot,
     lanIp,
     phoneUrl: phonePairUrl(snapshot.code, lanIp, snapshot.port),
     nativeWsUrl: nativeWsUrl(lanIp, snapshot.cleartextPort),
+    cloudPhoneUrl: cloudPhoneUrl(snapshot.code),
+    cloudWsUrl: cloud?.url ?? DEFAULT_CLOUD_WS,
+    cloudLinked: Boolean(cloud?.connected),
+    cloudError: cloud?.error ?? null,
     profiles: profilePayload(),
   };
 }
@@ -79,8 +89,20 @@ function pushMotion(motion: MotionMessage): void {
   mainWindow?.webContents.send("gesturedock:controller", ctrl);
 }
 
-function pushPadState(pad: PadStateMessage): void {
-  const ctrl = controller.onPadState(pad);
+function pushPadState(pad: PadStateMessage, slot: PlayerSlot): void {
+  const before = controller.getStatus().slots[slot]?.connected;
+  const ctrl = controller.onPadState(pad, slot);
+  if (!before && ctrl.slots[slot]?.connected) {
+    const xi = ctrl.slots[slot].xInputIndex;
+    pushLog(
+      `ViGEm Player ${slot} plugged${xi != null ? ` (XInput #${xi})` : ""} — in Xbox/Brawlhalla, press A on each pad to join separate slots`,
+    );
+  }
+  mainWindow?.webContents.send("gesturedock:controller", ctrl);
+}
+
+function pushSlotReleased(slot: PlayerSlot): void {
+  const ctrl = controller.releaseSlot(slot);
   mainWindow?.webContents.send("gesturedock:controller", ctrl);
 }
 
@@ -95,27 +117,62 @@ function pushLog(line: string): void {
   mainWindow?.webContents.send("gesturedock:log", line);
 }
 
+function syncCloudRoom(code: string): void {
+  cloudHost?.setRoom(code);
+}
+
 async function startBridge(): Promise<void> {
   const lanIp = getLanIPv4();
   const tls = await loadOrCreateDevCerts(join(app.getPath("userData"), "certs"), lanIp);
+
+  cloudHost = new CloudHost({
+    onPadState: pushPadState,
+    onMotion: pushMotion,
+    onObjectOrient: (orient) => {
+      if (orient.active) {
+        mainWindow?.webContents.send("gesturedock:orient", orient);
+      }
+    },
+    onPeerLeft: pushSlotReleased,
+    onProfileSelect: (profileId) => {
+      bridge?.setProfile(profileId);
+      controller.setProfile(profileId);
+      if (latestSnapshot) pushSnapshot({ ...latestSnapshot, profileId });
+    },
+    onStatus: (status) => {
+      latestCloud = status;
+      if (latestSnapshot) {
+        mainWindow?.webContents.send("gesturedock:snapshot", enrichSnapshot(latestSnapshot));
+      }
+    },
+    onLog: pushLog,
+  });
+
   bridge = new BridgeServer(
     {
       onMotion: pushMotion,
       onPadState: pushPadState,
+      onSlotReleased: pushSlotReleased,
       onObjectOrient: (orient) => {
         if (orient.active) {
           mainWindow?.webContents.send("gesturedock:orient", orient);
         }
       },
-      onSnapshot: pushSnapshot,
+      onSnapshot: (snapshot) => {
+        pushSnapshot(snapshot);
+        syncCloudRoom(snapshot.code);
+      },
       onLog: pushLog,
     },
     tls,
   );
   const snapshot = await bridge.start(DEFAULT_BRIDGE_PORT);
   pushSnapshot(snapshot);
-  pushLog(`Safari/PWA: ${phonePairUrl(snapshot.code, lanIp, snapshot.port)}`);
+  syncCloudRoom(snapshot.code);
+  pushLog(`LAN Safari/PWA: ${phonePairUrl(snapshot.code, lanIp, snapshot.port)}`);
   pushLog(`Native app WS: ${nativeWsUrl(lanIp, snapshot.cleartextPort)}`);
+  pushLog(`Cloud (Amplify): ${cloudPhoneUrl(snapshot.code)}`);
+  pushLog("Co-op: two phones → Player 1 + Player 2 (separate Xbox pads)");
 }
 
 function registerIpc(): void {
@@ -127,6 +184,7 @@ function registerIpc(): void {
       profileId: PROFILES[0]?.id ?? "ctrl-blender-nav",
       linked: false,
       clientCount: 0,
+      slots: { 1: false, 2: false },
     };
     return {
       ...enrichSnapshot(snapshot),
@@ -138,14 +196,14 @@ function registerIpc(): void {
     if (!bridge) return null;
     const snapshot = bridge.rotateCode();
     pushSnapshot(snapshot);
+    syncCloudRoom(snapshot.code);
     return snapshot;
   });
 
   ipcMain.handle("gesturedock:set-profile", (_event, profileId: string) => {
     if (!bridge) return null;
     if (isControllerProfile(profileId)) {
-      // Switching into controller mode should not stay armed accidentally from a prior session feel —
-      // keep arm state but reset axes via setProfile.
+      // keep arm state; setProfile resets axes
     }
     const snapshot = bridge.setProfile(profileId);
     controller.setProfile(profileId);
@@ -175,7 +233,10 @@ app.whenReady().then(async () => {
   createWindow();
 
   if (padStatus.connected) {
-    pushLog("ViGEm virtual Xbox controller ready — games should see an Xbox 360 pad");
+    const xi = padStatus.slots[1].xInputIndex;
+    pushLog(
+      `ViGEm P1 ready${xi != null ? ` (XInput #${xi})` : ""} — P2 plugs when second phone joins (helps Xbox not merge both as Player 1)`,
+    );
   } else {
     pushLog(
       padStatus.error ??
@@ -205,10 +266,12 @@ app.whenReady().then(async () => {
 
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
+  cloudHost?.stop();
   controller.dispose();
 });
 
 app.on("window-all-closed", async () => {
+  cloudHost?.stop();
   await bridge?.stop();
   controller.dispose();
   if (process.platform !== "darwin") app.quit();

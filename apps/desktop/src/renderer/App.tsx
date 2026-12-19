@@ -1,25 +1,153 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ControllerStatusView, DesktopSnapshot } from "../shared/types";
 import { ControllerPanel } from "./components/ControllerPanel";
+import { GlowCursor } from "./components/GlowCursor";
+import { LiveStage } from "./components/LiveStage";
 import { PairingPanel } from "./components/PairingPanel";
-import { RotateDemo } from "./demos/RotateDemo";
-import { TimelineDemo } from "./demos/TimelineDemo";
-import { useMotionMapped } from "./motion/useMotionMapped";
+
+const PREVIEW_SNAPSHOT: DesktopSnapshot = {
+  port: 47831,
+  cleartextPort: 47832,
+  code: "K7QM",
+  profileId: "ctrl-blender-nav",
+  linked: false,
+  clientCount: 0,
+  slots: { 1: false, 2: false },
+  lanIp: "192.168.0.128",
+  phoneUrl: "https://192.168.0.128:47831/?code=K7QM",
+  nativeWsUrl: "ws://192.168.0.128:47832/bridge",
+  cloudPhoneUrl: "https://main.duunjfmqs2wdv.amplifyapp.com/?code=K7QM",
+  cloudWsUrl: "wss://luybaeccig.execute-api.us-east-1.amazonaws.com/prod",
+  cloudLinked: true,
+  cloudError: null,
+  profiles: [],
+};
+
+const PREVIEW_CONTROLLER: ControllerStatusView = {
+  driverOk: true,
+  connected: true,
+  armed: false,
+  error: null,
+  axes: {
+    leftX: 0.12,
+    leftY: -0.08,
+    rightX: 0,
+    rightY: 0.2,
+    leftTrigger: 0,
+    rightTrigger: 0.35,
+  },
+  buttons: {
+    a: false,
+    b: false,
+    x: false,
+    y: false,
+    lb: false,
+    rb: false,
+    ls: false,
+    rs: false,
+    start: false,
+    back: false,
+    dpadUp: false,
+    dpadDown: false,
+    dpadLeft: false,
+    dpadRight: false,
+  },
+  outputMode: "vigem",
+  sensitivity: 1,
+  profileId: "ctrl-game-steer",
+  phoneMode: null,
+  blenderOrbiting: false,
+  focusSlot: 1,
+  slots: {
+    1: {
+      connected: false,
+      armed: false,
+      active: false,
+      axes: {
+        leftX: 0,
+        leftY: 0,
+        rightX: 0,
+        rightY: 0,
+        leftTrigger: 0,
+        rightTrigger: 0,
+      },
+      buttons: {
+        a: false,
+        b: false,
+        x: false,
+        y: false,
+        lb: false,
+        rb: false,
+        ls: false,
+        rs: false,
+        start: false,
+        back: false,
+        dpadUp: false,
+        dpadDown: false,
+        dpadLeft: false,
+        dpadRight: false,
+      },
+      phoneMode: null,
+      xInputIndex: 0,
+    },
+    2: {
+      connected: false,
+      armed: false,
+      active: false,
+      axes: {
+        leftX: 0,
+        leftY: 0,
+        rightX: 0,
+        rightY: 0,
+        leftTrigger: 0,
+        rightTrigger: 0,
+      },
+      buttons: {
+        a: false,
+        b: false,
+        x: false,
+        y: false,
+        lb: false,
+        rb: false,
+        ls: false,
+        rs: false,
+        start: false,
+        back: false,
+        dpadUp: false,
+        dpadDown: false,
+        dpadLeft: false,
+        dpadRight: false,
+      },
+      phoneMode: null,
+      xInputIndex: null,
+    },
+  },
+};
 
 export function App() {
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
   const [controller, setController] = useState<ControllerStatusView | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [showLog, setShowLog] = useState(false);
+  const [preview, setPreview] = useState(false);
 
   useEffect(() => {
-    void window.gesturedock.getBootstrap().then((boot) => {
+    const api = window.gesturedock;
+    if (!api) {
+      setPreview(true);
+      setSnapshot(PREVIEW_SNAPSHOT);
+      setController(PREVIEW_CONTROLLER);
+      setLogs(["preview  UI preview — Electron bridge not attached"]);
+      return;
+    }
+    void api.getBootstrap().then((boot) => {
       setSnapshot(boot);
       setController(boot.controller);
     });
-    const offSnap = window.gesturedock.onSnapshot(setSnapshot);
-    const offCtrl = window.gesturedock.onController(setController);
-    const offLog = window.gesturedock.onLog((line) => {
-      setLogs((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 10));
+    const offSnap = api.onSnapshot(setSnapshot);
+    const offCtrl = api.onController(setController);
+    const offLog = api.onLog((line) => {
+      setLogs((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 12));
     });
     return () => {
       offSnap();
@@ -28,149 +156,124 @@ export function App() {
     };
   }, []);
 
-  const profileId = snapshot?.profileId ?? "ctrl-blender-nav";
-  const active = snapshot?.profiles.find((p) => p.id === profileId);
-  const isController = active?.category === "controller";
-  const { mapped, raw } = useMotionMapped(profileId);
+  const linked = Boolean(snapshot?.linked);
+  const phoneMode = controller?.phoneMode ?? null;
+  const slots = snapshot?.slots ?? { 1: false, 2: false };
 
-  const rotation = useMemo(
-    () => ({
-      x: mapped["model.rotation.x"] ?? 0,
-      y: mapped["model.rotation.y"] ?? 0,
-      z: mapped["model.rotation.z"] ?? 0,
-    }),
-    [mapped],
-  );
-
-  const timelineRate = mapped["timeline.rate"] ?? 0;
-  const timelineFine = mapped["timeline.fine"] ?? 0;
-
-  const controllerProfiles = (snapshot?.profiles ?? []).filter((p) => p.category === "controller");
-  const demoProfiles = (snapshot?.profiles ?? []).filter((p) => p.category === "demo");
+  const simSlot = (slot: 1 | 2) => {
+    setSnapshot((prev) => {
+      if (!prev) return prev;
+      const nextSlots = { ...prev.slots, [slot]: !prev.slots[slot] };
+      const clientCount = Number(nextSlots[1]) + Number(nextSlots[2]);
+      return { ...prev, slots: nextSlots, linked: clientCount > 0, clientCount };
+    });
+    setController((prev) => {
+      if (!prev) return prev;
+      const connected = !prev.slots[slot].connected;
+      return {
+        ...prev,
+        phoneMode: connected ? "gamepad" : prev.slots[slot === 1 ? 2 : 1].phoneMode,
+        slots: {
+          ...prev.slots,
+          [slot]: {
+            ...prev.slots[slot],
+            connected,
+            phoneMode: connected ? (slot === 1 ? "gamepad" : "wheel") : null,
+          },
+        },
+      };
+    });
+  };
+  const statusLine = useMemo(() => {
+    if (!snapshot) return "Booting the dock…";
+    if (linked) return `${snapshot.clientCount} phone${snapshot.clientCount === 1 ? "" : "s"} locked in`;
+    return "Scan the QR or drop the room code on a phone";
+  }, [linked, snapshot]);
 
   return (
     <div className="shell">
+      <GlowCursor />
+      <div className="aurora" aria-hidden />
+      <div className="grain" aria-hidden />
       <header className="topbar">
-        <div>
-          <div className="brand">GestureDock</div>
-          <p className="tagline">Phone → 3D controller for Blender, games, and more</p>
+        <div className="brand-lockup">
+          <span className="mark" aria-hidden />
+          <div>
+            <div className="brand">GestureDock</div>
+            <p className="tagline">{statusLine}</p>
+          </div>
+        </div>
+        <div className="top-pills">
+          <span className={`chip ${linked ? "on" : ""}`}>{linked ? "LAN live" : "LAN idle"}</span>
+          <span className={`chip ${snapshot?.cloudLinked ? "on" : ""}`}>
+            {snapshot?.cloudLinked ? "Cloud linked" : "Cloud wait"}
+          </span>
+          <span className={`chip ${controller?.armed ? "hot" : ""}`}>
+            {controller?.armed ? "Output armed" : "Output safe"}
+          </span>
+          {preview ? (
+            <>
+              <button type="button" className="ghost compact" onClick={() => simSlot(1)}>
+                {slots[1] ? "Drop P1" : "Sim P1"}
+              </button>
+              <button type="button" className="ghost compact" onClick={() => simSlot(2)}>
+                {slots[2] ? "Drop P2" : "Sim P2"}
+              </button>
+            </>
+          ) : null}
+          <button type="button" className="ghost compact" onClick={() => setShowLog((v) => !v)}>
+            {showLog ? "Hide log" : "Log"}
+          </button>
         </div>
       </header>
 
-      <div className="profile-rows">
-        <div className="profile-row">
-          <span className="row-label">Controller</span>
-          <div className="demo-switch">
-            {controllerProfiles.map((profile) => (
-              <button
-                key={profile.id}
-                type="button"
-                className={profile.id === profileId ? "active" : ""}
-                onClick={() => void window.gesturedock.setProfile(profile.id)}
-              >
-                {profile.name}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="profile-row">
-          <span className="row-label">Demos</span>
-          <div className="demo-switch">
-            {demoProfiles.map((profile) => (
-              <button
-                key={profile.id}
-                type="button"
-                className={profile.id === profileId ? "active" : ""}
-                onClick={() => void window.gesturedock.setProfile(profile.id)}
-              >
-                {profile.name}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
       <main className="layout">
-        <section className="demo-panel">
-          <div className="demo-header">
-            <h1>{active?.name ?? "Controller"}</h1>
-            <p className="muted">{active?.description ?? "Connect a phone to begin."}</p>
-          </div>
+        <LiveStage controller={controller} linked={linked} phoneMode={phoneMode} slots={slots} />
 
-          <div className="demo-body">
-            {isController ? (
-              <div className="controller-stage">
-                <p>
-                  {profileId === "ctrl-blender-nav"
-                    ? "Phone orientation is live on http://127.0.0.1:47832/orient — start the GestureDock Blender addon to drive the active object."
-                    : controller?.armed
-                      ? "Armed — phone drives the focused Windows app."
-                      : "Arm OS control to send motion outside GestureDock."}
-                </p>
-                <ul>
-                  <li>
-                    <strong>Blender Object</strong> — phone axes map 1:1 to object Euler XYZ after
-                    Calibrate
-                  </li>
-                  <li>
-                    Install addon from <code>addons/gesturedock_blender</code> · select object · Start
-                  </li>
-                  <li>Calibrate on phone = (0,0,0) relative zero · gamepad modes still available</li>
-                </ul>
-              </div>
-            ) : profileId === "demo-timeline" ? (
-              <TimelineDemo rate={timelineRate} fine={timelineFine} />
-            ) : (
-              <RotateDemo rotation={rotation} />
-            )}
-          </div>
-
-          <div className="telemetry">
-            <div>
-              <span>raw α β γ</span>
-              <strong>
-                {raw
-                  ? `${raw.alpha.toFixed(1)}°  ${raw.beta.toFixed(1)}°  ${raw.gamma.toFixed(1)}°`
-                  : "—"}
-              </strong>
-            </div>
-            <div>
-              <span>{isController ? "pad L / R" : "mapped"}</span>
-              <strong>
-                {profileId === "ctrl-blender-nav"
-                  ? `obj X ${(mapped["object.orient.x"] ?? 0).toFixed(1)}° · Y ${(mapped["object.orient.y"] ?? 0).toFixed(1)}° · Z ${(mapped["object.orient.z"] ?? 0).toFixed(1)}°`
-                  : isController && controller
-                    ? `L ${controller.axes.leftX.toFixed(2)},${controller.axes.leftY.toFixed(2)} · R ${controller.axes.rightX.toFixed(2)},${controller.axes.rightY.toFixed(2)}`
-                    : profileId === "demo-timeline"
-                      ? `rate ${timelineRate.toFixed(2)} · fine ${timelineFine.toFixed(2)}`
-                      : `x ${rotation.x.toFixed(2)} · y ${rotation.y.toFixed(2)} · z ${rotation.z.toFixed(2)}`}
-              </strong>
-            </div>
-          </div>
-        </section>
-
-        <div className="side">
-          <ControllerPanel
-            status={controller}
-            isControllerProfile={!!isController}
-            onArm={(armed) => void window.gesturedock.setArmed(armed)}
-            onSensitivity={(value) => void window.gesturedock.setSensitivity(value)}
-          />
+        <aside className="dock">
           <PairingPanel
             snapshot={snapshot}
-            onRotateCode={() => void window.gesturedock.rotateCode()}
+            onRotateCode={() => {
+              if (window.gesturedock) void window.gesturedock.rotateCode();
+            }}
           />
-          <aside className="panel log-panel">
-            <h2>Bridge log</h2>
-            <ul>
-              {logs.length === 0 ? <li className="muted">No events yet</li> : null}
-              {logs.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          </aside>
-        </div>
+          <ControllerPanel
+            status={controller}
+            isControllerProfile
+            onArm={(armed) => {
+              if (window.gesturedock) {
+                void window.gesturedock.setArmed(armed);
+                return;
+              }
+              setController((prev) => (prev ? { ...prev, armed } : prev));
+            }}
+            onSensitivity={(value) => {
+              if (window.gesturedock) {
+                void window.gesturedock.setSensitivity(value);
+                return;
+              }
+              setController((prev) => (prev ? { ...prev, sensitivity: value } : prev));
+            }}
+          />
+        </aside>
       </main>
+
+      {showLog ? (
+        <aside className="log-drawer">
+          <div className="panel-head">
+            <h2>Bridge</h2>
+            <button type="button" className="ghost compact" onClick={() => setShowLog(false)}>
+              Close
+            </button>
+          </div>
+          <ul>
+            {logs.length === 0 ? <li className="muted">No events yet</li> : null}
+            {logs.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </aside>
+      ) : null}
     </div>
   );
 }

@@ -5,20 +5,27 @@ import {
   PROTOCOL_VERSION,
   decodeMessage,
   encodeMessage,
+  type PlayerSlot,
   type ProtocolMessage,
 } from "@gesturedock/protocol";
+import { CLOUD_WS_URL } from "./cloudConfig";
 import { getDeviceId } from "./deviceId";
 import { isNativeApp } from "./native";
+import { isRemoteHostedUi, lanCleartextWs, rewriteNativeWs } from "./pairingQr";
 
 export type BridgeState = "idle" | "connecting" | "linked" | "error";
+export type SlotPreference = PlayerSlot | "auto";
+export type TransportMode = "local" | "cloud";
 
 export interface BridgeHandlers {
   onState?: (state: BridgeState, detail?: string) => void;
   onMessage?: (message: ProtocolMessage) => void;
+  onSlot?: (slot: PlayerSlot | null, occupancy?: { 1: boolean; 2: boolean }) => void;
 }
 
 const RECONNECT_BASE_MS = 800;
 const RECONNECT_MAX_MS = 8000;
+const MAX_RECONNECT_ATTEMPTS = 8;
 
 export class PhoneBridge {
   private socket: WebSocket | null = null;
@@ -26,7 +33,9 @@ export class PhoneBridge {
   private lastError = "";
   private lastWsBase = "";
   private lastCode = "";
-  /** When true, unexpected closes schedule reconnect. Cleared by disconnect(). */
+  private slotPreference: SlotPreference = "auto";
+  private assignedSlot: PlayerSlot | null = null;
+  private transport: TransportMode = "local";
   private autoReconnect = false;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
@@ -44,18 +53,54 @@ export class PhoneBridge {
     return this.socket?.readyState === WebSocket.OPEN;
   }
 
-  /** Enable/disable auto-reconnect after drops (screen sleep, Wi‑Fi blip). */
+  get playerSlot(): PlayerSlot | null {
+    return this.assignedSlot;
+  }
+
+  get transportMode(): TransportMode {
+    return this.transport;
+  }
+
   setAutoReconnect(enabled: boolean): void {
     this.autoReconnect = enabled;
     if (!enabled) this.clearReconnectTimer();
   }
 
-  connect(wsBase: string, code: string): void {
+  setSlotPreference(pref: SlotPreference): void {
+    this.slotPreference = pref;
+  }
+
+  /**
+   * Local bridge: pass desktop WS base (or empty when same-origin).
+   * Cloud (Amplify): room code is enough — uses CLOUD_WS_URL.
+   */
+  connect(wsBase: string, code: string, slot?: SlotPreference, forceMode?: TransportMode): void {
     this.lastWsBase = wsBase;
     this.lastCode = code.trim().toUpperCase();
+    if (slot) this.slotPreference = slot;
+    this.transport =
+      forceMode ??
+      (isRemoteHostedUi() && !wsBase.trim() ? "cloud" : wsBase.trim().startsWith("cloud:") ? "cloud" : "local");
+    if (this.lastWsBase.startsWith("cloud:")) {
+      this.transport = "cloud";
+      this.lastWsBase = "";
+    }
+    // Amplify or native APK with no PC address → cloud room (desktop cloud host).
+    if (!wsBase.trim() && (isRemoteHostedUi() || (isNativeApp() && forceMode !== "local"))) {
+      this.transport = "cloud";
+    }
+    if (forceMode === "local") this.transport = "local";
+    if (forceMode === "cloud") this.transport = "cloud";
+
     this.intentionalClose = false;
+    this.reconnectAttempt = 0;
     this.clearReconnectTimer();
     this.openSocket();
+  }
+
+  /** Amplify / WAN: join cloud room by pairing code. */
+  connectCloud(code: string, slot?: SlotPreference): void {
+    this.connect("", code, slot, "cloud");
   }
 
   disconnect(): void {
@@ -63,6 +108,8 @@ export class PhoneBridge {
     this.intentionalClose = true;
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
+    this.assignedSlot = null;
+    this.handlers.onSlot?.(null);
     if (this.socket) {
       this.socket.close();
       this.socket = null;
@@ -70,8 +117,28 @@ export class PhoneBridge {
     this.handlers.onState?.("idle");
   }
 
+  claimSlot(playerSlot: PlayerSlot): void {
+    this.slotPreference = playerSlot;
+    if (this.transport === "cloud") {
+      // Re-join room with new slot (Lambda has no claim_slot route).
+      if (this.lastCode) this.connectCloud(this.lastCode, playerSlot);
+      return;
+    }
+    this.send({ type: "claim_slot", playerSlot });
+  }
+
   send(message: ProtocolMessage): void {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+    if (this.transport === "cloud") {
+      this.socket.send(
+        JSON.stringify({
+          action: "relay",
+          room: this.lastCode,
+          message,
+        }),
+      );
+      return;
+    }
     this.socket.send(encodeMessage(message));
   }
 
@@ -87,52 +154,176 @@ export class PhoneBridge {
       this.intentionalClose = false;
     }
 
-    this.handlers.onState?.("connecting");
-    const url = normalizeWsUrl(this.lastWsBase);
-    const socket = new WebSocket(url);
+    const url =
+      this.transport === "cloud" ? CLOUD_WS_URL : normalizeWsUrl(this.lastWsBase);
+
+    if (!url) {
+      this.lastError = remoteUiHint();
+      this.autoReconnect = false;
+      this.handlers.onState?.("error", this.lastError);
+      return;
+    }
+
+    if (
+      this.transport === "local" &&
+      window.isSecureContext &&
+      url.startsWith("ws://") &&
+      !isNativeApp()
+    ) {
+      this.lastError =
+        "HTTPS page can’t use plain ws:// to your PC. Use Amplify cloud connect, or open the desktop QR page.";
+      this.autoReconnect = false;
+      this.handlers.onState?.("error", this.lastError);
+      return;
+    }
+
+    this.handlers.onState?.(
+      "connecting",
+      this.transport === "cloud"
+        ? `Cloud room ${this.lastCode}…`
+        : `Connecting to ${url.replace(/\?.*$/, "")}…`,
+    );
+
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(url);
+    } catch (e) {
+      this.lastError = e instanceof Error ? e.message : "Invalid WebSocket URL";
+      this.autoReconnect = false;
+      this.handlers.onState?.("error", this.lastError);
+      return;
+    }
     this.socket = socket;
 
     socket.addEventListener("open", () => {
       this.reconnectAttempt = 0;
+      if (this.transport === "cloud") {
+        socket.send(
+          JSON.stringify({
+            action: "join",
+            room: this.lastCode,
+            role: "controller",
+            playerSlot: this.slotPreference === "auto" ? undefined : this.slotPreference,
+            deviceId: getDeviceId(),
+          }),
+        );
+        return;
+      }
       this.send({
         type: "hello",
         protocolVersion: PROTOCOL_VERSION,
         code: this.lastCode,
         deviceId: getDeviceId(),
+        playerSlot: this.slotPreference,
       });
     });
 
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
-      const message = decodeMessage(event.data);
-      if (!message) return;
 
-      if (message.type === "hello_ack") {
-        if (message.ok) {
-          this.handlers.onState?.("linked");
-        } else {
-          this.lastError = message.reason ?? "Pairing rejected";
-          this.autoReconnect = false;
-          this.handlers.onState?.("error", this.lastError);
-          socket.close();
-        }
+      if (this.transport === "cloud") {
+        this.handleCloudMessage(event.data, socket);
+        return;
       }
 
-      this.handlers.onMessage?.(message);
+      const message = decodeMessage(event.data);
+      if (!message) return;
+      this.handleProtocolMessage(message, socket);
     });
 
     socket.addEventListener("close", () => {
       if (this.socket === socket) this.socket = null;
       if (this.intentionalClose) return;
 
-      this.handlers.onState?.("idle", "Connection lost — reconnecting…");
+      if (!this.autoReconnect || this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+        this.autoReconnect = false;
+        this.lastError =
+          this.transport === "cloud"
+            ? "Cloud room unreachable — is the desktop online and joined to this code?"
+            : unreachableHint(url);
+        this.handlers.onState?.("error", this.lastError);
+        return;
+      }
+
+      this.handlers.onState?.(
+        "idle",
+        `Connection lost — retry ${this.reconnectAttempt + 1}/${MAX_RECONNECT_ATTEMPTS}…`,
+      );
       this.scheduleReconnect();
     });
 
     socket.addEventListener("error", () => {
-      this.lastError = "Could not reach GestureDock desktop on this network";
-      // close handler schedules reconnect
+      this.lastError =
+        this.transport === "cloud"
+          ? "Cloud WebSocket error"
+          : unreachableHint(url);
     });
+  }
+
+  private handleCloudMessage(raw: string, socket: WebSocket): void {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (msg.type === "hello_ack") {
+      if (msg.ok) {
+        if (msg.playerSlot === 1 || msg.playerSlot === 2) {
+          this.assignedSlot = msg.playerSlot;
+          this.handlers.onSlot?.(
+            msg.playerSlot,
+            msg.slots as { 1: boolean; 2: boolean } | undefined,
+          );
+        }
+        this.handlers.onState?.("linked");
+      } else {
+        this.lastError = typeof msg.reason === "string" ? msg.reason : "Cloud join rejected";
+        this.autoReconnect = false;
+        this.handlers.onState?.("error", this.lastError);
+        this.handlers.onSlot?.(
+          this.assignedSlot,
+          msg.slots as { 1: boolean; 2: boolean } | undefined,
+        );
+        socket.close();
+      }
+      return;
+    }
+
+    if (msg.type === "status" && msg.slots) {
+      this.handlers.onSlot?.(this.assignedSlot, msg.slots as { 1: boolean; 2: boolean });
+    }
+
+    // Relayed protocol from host/peers (rare for controller)
+    if (typeof msg.type === "string") {
+      const decoded = msg as unknown as ProtocolMessage;
+      this.handlers.onMessage?.(decoded);
+    }
+  }
+
+  private handleProtocolMessage(message: ProtocolMessage, socket: WebSocket): void {
+    if (message.type === "hello_ack") {
+      if (message.ok) {
+        if (message.playerSlot === 1 || message.playerSlot === 2) {
+          this.assignedSlot = message.playerSlot;
+          this.handlers.onSlot?.(message.playerSlot, message.slots);
+        }
+        this.handlers.onState?.("linked");
+      } else {
+        this.lastError = message.reason ?? "Pairing rejected";
+        this.autoReconnect = false;
+        this.handlers.onState?.("error", this.lastError);
+        this.handlers.onSlot?.(this.assignedSlot, message.slots);
+        socket.close();
+      }
+    }
+
+    if (message.type === "status" && message.slots) {
+      this.handlers.onSlot?.(this.assignedSlot, message.slots);
+    }
+
+    this.handlers.onMessage?.(message);
   }
 
   private scheduleReconnect(): void {
@@ -158,16 +349,29 @@ export class PhoneBridge {
   }
 }
 
+function remoteUiHint(): string {
+  return "Enter the room code from the desktop (cloud), or open the LAN QR on the same Wi‑Fi.";
+}
+
+function unreachableHint(url: string): string {
+  if (url.startsWith("wss://")) {
+    return "WSS failed (self-signed?). On the APK: Scan QR again, or enter the PC LAN IP for ws://:47832, or Connect with only the room code (cloud).";
+  }
+  if (isNativeApp()) {
+    return "Can’t reach desktop. Same Wi‑Fi? Enter PC LAN IP from the desktop panel, or Connect with only the room code (cloud).";
+  }
+  return "Could not reach GestureDock desktop. Same Wi‑Fi? Desktop running?";
+}
+
 function withBridgePath(url: string): string {
   if (url.includes(BRIDGE_WS_PATH)) return url;
   return url.replace(/\/?$/, BRIDGE_WS_PATH);
 }
 
-function defaultWsUrl(): string {
+function defaultWsUrl(): string | null {
+  // Capacitor / Amplify hosts are not the PC — never invent ws://localhost.
+  if (isRemoteHostedUi() || isNativeApp()) return null;
   const hostname = window.location.hostname || "127.0.0.1";
-  if (isNativeApp()) {
-    return withBridgePath(`ws://${hostname}:${CLEARTEXT_BRIDGE_PORT}`);
-  }
   const host = window.location.host || `127.0.0.1:${DEFAULT_BRIDGE_PORT}`;
   if (window.location.protocol === "https:") {
     if (window.location.port === String(DEFAULT_BRIDGE_PORT) || !window.location.port) {
@@ -178,9 +382,26 @@ function defaultWsUrl(): string {
   return withBridgePath(`ws://${hostname}:${CLEARTEXT_BRIDGE_PORT}`);
 }
 
-function normalizeWsUrl(input: string): string {
+function normalizeWsUrl(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return defaultWsUrl();
+
+  if (isNativeApp()) {
+    const rewritten = rewriteNativeWs(trimmed);
+    if (rewritten.startsWith("ws://") || rewritten.startsWith("wss://")) {
+      return withBridgePath(rewritten);
+    }
+    // Bare LAN IP
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(trimmed)) {
+      return lanCleartextWs(trimmed);
+    }
+    const hostOnly = trimmed.split(":")[0] ?? trimmed;
+    if (hostOnly && hostOnly !== "localhost" && hostOnly !== "127.0.0.1") {
+      return lanCleartextWs(hostOnly);
+    }
+    return null;
+  }
+
   if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) return withBridgePath(trimmed);
   if (trimmed.startsWith("http://")) {
     return withBridgePath(`ws://${trimmed.slice("http://".length)}`);
@@ -189,14 +410,19 @@ function normalizeWsUrl(input: string): string {
     return withBridgePath(`wss://${trimmed.slice("https://".length)}`);
   }
   if (trimmed.includes(":")) return withBridgePath(`ws://${trimmed}`);
-  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-  return withBridgePath(`${scheme}://${trimmed}:${DEFAULT_BRIDGE_PORT}`);
+  if (isRemoteHostedUi() || window.location.protocol === "https:") {
+    return withBridgePath(`wss://${trimmed}:${DEFAULT_BRIDGE_PORT}`);
+  }
+  return withBridgePath(`ws://${trimmed}:${CLEARTEXT_BRIDGE_PORT}`);
 }
 
-export function readQueryParams(): { code: string; ws: string } {
+export function readQueryParams(): { code: string; ws: string; slot: SlotPreference } {
   const params = new URLSearchParams(window.location.search);
+  const raw = (params.get("slot") ?? "auto").toLowerCase();
+  const slot: SlotPreference = raw === "1" ? 1 : raw === "2" ? 2 : "auto";
   return {
     code: (params.get("code") ?? "").toUpperCase(),
     ws: params.get("ws") ?? "",
+    slot,
   };
 }

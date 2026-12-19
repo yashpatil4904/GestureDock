@@ -3,16 +3,10 @@ import {
   DEFAULT_PAD_BUTTONS,
   type PadButtons,
 } from "@gesturedock/protocol";
-import { VigemNativePad } from "./vigemNative";
+import { sharedVigemBus, type VigemTargetHandle } from "./vigemBus";
+import type { PadAxes } from "./vigemNative";
 
-export interface PadAxes {
-  leftX: number;
-  leftY: number;
-  rightX: number;
-  rightY: number;
-  leftTrigger: number;
-  rightTrigger: number;
-}
+export type { PadAxes };
 
 export interface VirtualPadStatus {
   driverOk: boolean;
@@ -21,6 +15,8 @@ export interface VirtualPadStatus {
   error: string | null;
   axes: PadAxes;
   buttons: PadButtons;
+  /** Windows XInput user index (0–3), once assigned. */
+  xInputIndex: number | null;
 }
 
 const ZERO: PadAxes = {
@@ -33,11 +29,10 @@ const ZERO: PadAxes = {
 };
 
 /**
- * Virtual Xbox 360 controller via ViGEmBus.
- * Uses koffi + ViGEmClient.dll so Electron does not need a rebuilt .node addon.
+ * One virtual Xbox 360 controller (a single player slot).
  */
 export class VirtualPad {
-  private backend = new VigemNativePad();
+  private target: VigemTargetHandle | null = null;
   private driverOk = false;
   private connected = false;
   private armed = false;
@@ -54,6 +49,7 @@ export class VirtualPad {
       error: this.error,
       axes: { ...this.axes },
       buttons: { ...this.buttons },
+      xInputIndex: this.target?.getUserIndex() ?? null,
     };
   }
 
@@ -67,21 +63,26 @@ export class VirtualPad {
 
   setArmed(armed: boolean): VirtualPadStatus {
     this.armed = armed;
-    if (!armed) {
-      this.resetAll();
-    }
+    if (!armed) this.resetAll();
     return this.getStatus();
   }
 
-  /** Connect to ViGEmBus and plug in a virtual Xbox 360 pad. */
   init(): VirtualPadStatus {
-    const status = this.backend.init();
-    this.driverOk = status.driverOk;
-    this.connected = status.connected;
-    this.error = status.error;
-    if (this.connected) {
-      this.error = null;
+    const bus = sharedVigemBus.ensureConnected();
+    this.driverOk = bus.driverOk;
+    this.error = bus.error;
+    if (!bus.driverOk) {
+      this.connected = false;
+      return this.getStatus();
     }
+    this.target = sharedVigemBus.addTarget();
+    if (!this.target) {
+      this.connected = false;
+      this.error = sharedVigemBus.getStatus().error ?? "Failed to create virtual pad";
+      return this.getStatus();
+    }
+    this.connected = true;
+    this.error = null;
     return this.getStatus();
   }
 
@@ -112,15 +113,12 @@ export class VirtualPad {
     if (buttons) {
       this.buttons = { ...DEFAULT_PAD_BUTTONS, ...buttons };
     }
-
-    if (this.armed && this.connected) {
-      this.backend.write(next, this.buttons);
+    if (this.armed && this.connected && this.target) {
+      this.target.write(next, this.buttons);
     }
-
     return { ...this.axes };
   }
 
-  /** @deprecated Prefer applyPad */
   applyAxes(axes: PadAxes): PadAxes {
     return this.applyPad(axes, this.buttons);
   }
@@ -132,8 +130,8 @@ export class VirtualPad {
   resetAll(): void {
     this.axes = { ...ZERO };
     this.buttons = { ...DEFAULT_PAD_BUTTONS };
-    if (this.connected) {
-      this.backend.write(ZERO, DEFAULT_PAD_BUTTONS);
+    if (this.connected && this.target) {
+      this.target.write(ZERO, DEFAULT_PAD_BUTTONS);
     }
   }
 
@@ -141,9 +139,10 @@ export class VirtualPad {
     try {
       this.resetAll();
     } catch {
-      // ignore
+      //
     }
-    this.backend.dispose();
+    this.target?.dispose();
+    this.target = null;
     this.connected = false;
     this.armed = false;
   }
